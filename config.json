@@ -7,6 +7,7 @@
   "aviso_sonoro": true,
   "modo_gravacao": false,
   "porta": 4790,
+  "pipeline_hibrido": true,
   "motores": {
     "padrao": "opencode",
     "reserva": "codex",

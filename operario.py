@@ -1,4 +1,4 @@
-"""Operário da Vila dos Canais: lê a fila, dispara OpenCode Go / Codex / Simulação e processa relatórios."""
+"""Operário da Vila dos Canais: fila paralela, progresso ao vivo, cancelamento, pipeline híbrido e loop do Auditor."""
 from __future__ import annotations
 
 import argparse
@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import energia
+import pipeline_hibrido
 from storage import (
     BASE_DIR,
     CANAIS_DIR,
@@ -42,19 +43,14 @@ LIMIT_PATTERNS = re.compile(
     re.IGNORECASE,
 )
 
+_PROC_LOCK = threading.Lock()
+_ACTIVE_PROCS: dict[str, subprocess.Popen[str]] = {}
+_CANCELLED_IDS: set[str] = set()
+
 
 def resolve_cli(name: str) -> list[str] | None:
     """Resolve um executável CLI no Windows/POSIX retornando o prefixo de argv."""
-    found = shutil.which(name)
-    if not found:
-        return None
-    ext = Path(found).suffix.lower()
-    if sys.platform == "win32":
-        if ext == ".ps1":
-            return ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", found]
-        if ext in (".cmd", ".bat"):
-            return ["cmd", "/c", found]
-    return [found]
+    return pipeline_hibrido.resolve_cli_prefix(name)
 
 
 def detectar_ferramentas() -> dict[str, Any]:
@@ -70,6 +66,50 @@ def detectar_ferramentas() -> dict[str, Any]:
         "claude": bool(resolve_cli("claude")),
         "video_kit": (BASE_DIR / "skills" / "Video-Cinematografico" / "ferramentas" / "montar.py").exists(),
     }
+
+
+def _append_live_log(tid: str, line: str) -> None:
+    TAREFAS_DIR.mkdir(parents=True, exist_ok=True)
+    log_path = TAREFAS_DIR / f"{tid}.live.log"
+    ts = time.strftime("%H:%M:%S")
+    with log_path.open("a", encoding="utf-8", errors="replace") as fh:
+        fh.write(f"[{ts}] {line.rstrip()}\n")
+
+
+def _is_cancelled(tid: str) -> bool:
+    with _PROC_LOCK:
+        return tid in _CANCELLED_IDS
+
+
+def cancelar_tarefa(tid: str) -> dict[str, Any]:
+    """Cancela uma tarefa na fila ou interrompe o subprocesso ativo imediatamente."""
+    with _PROC_LOCK:
+        _CANCELLED_IDS.add(tid)
+        proc = _ACTIVE_PROCS.get(tid)
+        if proc and proc.poll() is None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+
+    encontrou = False
+
+    def _mut(data: dict[str, Any]) -> dict[str, Any]:
+        nonlocal encontrou
+        for t in data.get("tarefas", []):
+            if t.get("id") == tid:
+                encontrou = True
+                if t.get("estado") in ("fila", "fazendo", "esperando_energia", "aguardando_aprovacao"):
+                    t["estado"] = "cancelada"
+                    t["fim"] = now_iso()
+                    t["resumo"] = "Tarefa cancelada pelo usuário."
+        return data
+
+    update_json(FILA_PATH, {"tarefas": []}, _mut)
+    if encontrou:
+        _append_live_log(tid, "Tarefa cancelada pelo usuário.")
+        append_mensagem(f"Tarefa {tid} cancelada.", tipo="aviso")
+    return {"ok": encontrou, "id": tid, "estado": "cancelada" if encontrou else "nao_encontrada"}
 
 
 def _carregar_catalogo() -> dict[str, Any]:
@@ -95,7 +135,7 @@ def _proximo_video_pasta(casa: dict[str, Any]) -> Path:
 
 
 def montar_prompt(tarefa: dict[str, Any], casa: dict[str, Any] | None) -> tuple[Path, str]:
-    """Monta o arquivo de prompt completo combinando papel, regras comuns, memória e tarefa."""
+    """Monta prompt completo com papel, regras comuns, memória, outliers yt-dlp e contexto."""
     TAREFAS_DIR.mkdir(parents=True, exist_ok=True)
     papel = tarefa["papel"]
     papel_md = FUNCIONARIOS_DIR / f"{papel}.md"
@@ -115,10 +155,19 @@ def montar_prompt(tarefa: dict[str, Any], casa: dict[str, Any] | None) -> tuple[
             refs = "\n".join(f"  - {r}" for r in (casa.get("referencias") or []))
             extras.append(f"- Prompt do Pauteiro: {casa.get('prompt_pauteiro', '')}")
             extras.append(f"- Canais de referência:\n{refs or '  (nenhum cadastrado)'}")
+            out_json = DADOS_DIR / "analise" / casa_slug / "outliers_referencias.json"
+            if out_json.exists():
+                od = read_json(out_json, {})
+                top = od.get("top_outliers", [])[:10]
+                if top:
+                    extras.append("- Top Outliers coletados via yt-dlp (dados reais):")
+                    for item in top:
+                        extras.append(f"  * [{item.get('outlier_score')}x | {item.get('views')} views] {item.get('titulo')} ({item.get('canal')})")
         elif papel == "narrador":
             extras.append(f"- Motor de voz: {casa.get('tts_motor', 'edge-tts')} | Voz: {casa.get('tts_voz', 'pt-BR-AntonioNeural')}")
         elif papel == "auditor":
             extras.append(f"- Regras do Auditor: {json.dumps(casa.get('auditor_regras', {}), ensure_ascii=False)}")
+            extras.append("- Inclua `nota: <0.0 a 10.0>` e `devolver_para: <editor|narrador|roteirista|designer>` no bloco RELATORIO VILA se a nota for menor que a nota mínima.")
 
     prompt_body = "\n".join(
         [
@@ -143,6 +192,8 @@ def montar_prompt(tarefa: dict[str, Any], casa: dict[str, Any] | None) -> tuple[
             "Lembre-se de finalizar EXATAMENTE com o bloco:",
             "=== RELATORIO VILA ===",
             "status: feito | aguardando_aprovacao | falhou | parcial",
+            "nota: <opcional 0 a 10, para o Auditor>",
+            "devolver_para: <opcional: editor|narrador|roteirista|designer>",
             "resumo: <1 a 3 frases para a pessoa>",
             "arquivos: <caminhos separados por ; ou vazio>",
             "proximo: <papel do próximo funcionário ou 'dono' ou 'nenhum'>",
@@ -156,7 +207,7 @@ def montar_prompt(tarefa: dict[str, Any], casa: dict[str, Any] | None) -> tuple[
 
 
 def parse_relatorio(texto: str) -> dict[str, Any]:
-    """Extrai o bloco estruturado === RELATORIO VILA === ... === FIM === da saída da IA."""
+    """Extrai o bloco estruturado === RELATORIO VILA === ... === FIM === (incluindo nota e devolver_para)."""
     m = re.search(r"===\s*RELATORIO VILA\s*===(.*?)===\s*FIM\s*===", texto, re.DOTALL | re.IGNORECASE)
     if not m:
         resumo = texto.strip().splitlines()[-1][:280] if texto.strip() else "Saída sem bloco RELATORIO VILA."
@@ -167,6 +218,8 @@ def parse_relatorio(texto: str) -> dict[str, Any]:
             "arquivos": [],
             "proximo": "nenhum",
             "pergunta": "",
+            "nota": None,
+            "devolver_para": "",
         }
     block = m.group(1)
     fields: dict[str, str] = {}
@@ -180,6 +233,14 @@ def parse_relatorio(texto: str) -> dict[str, Any]:
         status = "parcial"
     arquivos_raw = fields.get("arquivos", "")
     arquivos = [a.strip() for a in arquivos_raw.split(";") if a.strip()]
+
+    nota_val: float | None = None
+    nota_str = fields.get("nota", "")
+    if nota_str:
+        nm = re.search(r"(\d+(?:[.,]\d+)?)", nota_str)
+        if nm:
+            nota_val = float(nm.group(1).replace(",", "."))
+
     return {
         "encontrado": True,
         "status": status,
@@ -187,7 +248,50 @@ def parse_relatorio(texto: str) -> dict[str, Any]:
         "arquivos": arquivos,
         "proximo": fields.get("proximo", "nenhum").lower(),
         "pergunta": fields.get("pergunta", ""),
+        "nota": nota_val,
+        "devolver_para": fields.get("devolver_para", "").lower().strip(),
     }
+
+
+def _run_streaming_proc(tid: str, cmd: list[str], cwd: Path, stdin_text: str | None = None, timeout: int = 900) -> tuple[int, str]:
+    """Executa subprocesso registrando saída incremental no .live.log e suportando cancelamento."""
+    proc = subprocess.Popen(
+        cmd,
+        cwd=str(cwd),
+        stdin=subprocess.PIPE if stdin_text is not None else None,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        creationflags=CREATE_NO_WINDOW,
+    )
+    with _PROC_LOCK:
+        _ACTIVE_PROCS[tid] = proc
+
+    lines: list[str] = []
+    t0 = time.monotonic()
+    try:
+        if stdin_text is not None and proc.stdin:
+            proc.stdin.write(stdin_text)
+            proc.stdin.close()
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            lines.append(line)
+            if line.strip():
+                _append_live_log(tid, line.strip()[:300])
+            if _is_cancelled(tid):
+                proc.terminate()
+                break
+            if time.monotonic() - t0 > timeout:
+                proc.terminate()
+                _append_live_log(tid, "Tempo limite atingido.")
+                break
+        proc.wait(timeout=10)
+    finally:
+        with _PROC_LOCK:
+            _ACTIVE_PROCS.pop(tid, None)
+    return int(proc.returncode or 0), "".join(lines)
 
 
 def _extract_opencode_text(stdout: str) -> str:
@@ -211,8 +315,7 @@ def _extract_opencode_text(stdout: str) -> str:
     return "\n".join(texts).strip() if texts else stdout
 
 
-def executar_opencode(prompt_file: Path, cwd: Path, modelo: str = "") -> tuple[int, str, float]:
-    """Executa uma tarefa via OpenCode Go CLI (`opencode run`)."""
+def executar_opencode(prompt_file: Path, cwd: Path, modelo: str = "", tid: str = "op") -> tuple[int, str, float]:
     prefix = resolve_cli("opencode")
     if not prefix:
         return 127, "CLI `opencode` não encontrado no PATH.", 0.0
@@ -220,19 +323,8 @@ def executar_opencode(prompt_file: Path, cwd: Path, modelo: str = "") -> tuple[i
     if modelo:
         cmd.extend(["-m", modelo])
     cmd.append("Leia o arquivo anexado com todas as regras e execute a tarefa. Finalize com o bloco === RELATORIO VILA === ... === FIM ===.")
-    proc = subprocess.run(
-        cmd,
-        cwd=str(cwd),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        creationflags=CREATE_NO_WINDOW,
-        timeout=900,
-    )
-    raw = (proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")
-    text = _extract_opencode_text(proc.stdout or "") or raw
-    return proc.returncode, text, 0.0
+    code, raw = _run_streaming_proc(tid, cmd, cwd)
+    return code, (_extract_opencode_text(raw) or raw), 0.0
 
 
 def executar_codex(
@@ -241,8 +333,8 @@ def executar_codex(
     out_file: Path,
     modelo: str = "",
     sandbox: str = "workspace-write",
+    tid: str = "cx",
 ) -> tuple[int, str, float]:
-    """Executa uma tarefa via Codex CLI (`codex exec`)."""
     prefix = resolve_cli("codex")
     if not prefix:
         return 127, "CLI `codex` não encontrado no PATH.", 0.0
@@ -262,24 +354,12 @@ def executar_codex(
     if modelo:
         cmd.extend(["-m", modelo])
     cmd.append("-")
-    proc = subprocess.run(
-        cmd,
-        input=prompt_body,
-        cwd=str(cwd),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        creationflags=CREATE_NO_WINDOW,
-        timeout=900,
-    )
+    code, raw = _run_streaming_proc(tid, cmd, cwd, stdin_text=prompt_body)
     final_msg = out_file.read_text(encoding="utf-8") if out_file.exists() else ""
-    raw = final_msg or ((proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else ""))
-    return proc.returncode, raw, 0.0
+    return code, (final_msg or raw), 0.0
 
 
-def executar_claude(prompt_file: Path, cwd: Path, modelo: str = "", max_usd: float = 3.0) -> tuple[int, str, float]:
-    """Adaptador opcional para Claude Code CLI (`claude -p`)."""
+def executar_claude(prompt_file: Path, cwd: Path, modelo: str = "", max_usd: float = 3.0, tid: str = "cl") -> tuple[int, str, float]:
     prefix = resolve_cli("claude")
     if not prefix:
         return 127, "CLI `claude` não encontrado no PATH.", 0.0
@@ -296,19 +376,10 @@ def executar_claude(prompt_file: Path, cwd: Path, modelo: str = "", max_usd: flo
     ]
     if modelo:
         cmd.extend(["--model", modelo])
-    proc = subprocess.run(
-        cmd,
-        cwd=str(cwd),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        creationflags=CREATE_NO_WINDOW,
-        timeout=900,
-    )
+    code, raw = _run_streaming_proc(tid, cmd, cwd)
     custo = 0.0
     texts: list[str] = []
-    for line in (proc.stdout or "").splitlines():
+    for line in raw.splitlines():
         s = line.strip()
         if not s.startswith("{"):
             continue
@@ -320,8 +391,7 @@ def executar_claude(prompt_file: Path, cwd: Path, modelo: str = "", max_usd: flo
             custo = float(ev.get("total_cost_usd") or 0.0)
             if ev.get("result"):
                 texts.append(str(ev["result"]))
-    out = "\n".join(texts).strip() or ((proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else ""))
-    return proc.returncode, out, custo
+    return code, ("\n".join(texts).strip() or raw), custo
 
 
 def _salvar_temas_pendentes(casa_slug: str, temas: list[dict[str, Any]]) -> None:
@@ -345,9 +415,18 @@ def _incrementar_entregas(casa_slug: str) -> None:
 
 
 def executar_simulacao(tarefa: dict[str, Any], casa: dict[str, Any] | None) -> tuple[int, str, float]:
-    """Executa simulação realista da esteira sem gastar tokens externos."""
-    time.sleep(0.8)
+    """Executa simulação realista gravando progresso ao vivo no .live.log."""
+    tid = tarefa["id"]
     papel = tarefa["papel"]
+    _append_live_log(tid, f"Iniciando simulação de {papel}...")
+    time.sleep(0.35)
+    if _is_cancelled(tid):
+        return 1, "Cancelado.", 0.0
+    _append_live_log(tid, "Lendo memória da casa e gerando artefatos...")
+    time.sleep(0.35)
+    if _is_cancelled(tid):
+        return 1, "Cancelado.", 0.0
+
     casa_slug = tarefa.get("casa") or "geral"
     canal_dir = BASE_DIR / (casa.get("pasta", f"canais/{casa_slug}") if casa else f"canais/{casa_slug}")
     video_pasta = BASE_DIR / (tarefa.get("video_pasta") or f"canais/{casa_slug}/{time.strftime('%Y-%m')}/001")
@@ -361,6 +440,8 @@ def executar_simulacao(tarefa: dict[str, Any], casa: dict[str, Any] | None) -> t
     proximo = "nenhum"
     resumo = f"[Simulação] {papel} concluiu sua etapa."
     pergunta = ""
+    nota_line = ""
+    devolver_line = ""
 
     if papel == "pauteiro":
         nicho = (casa or {}).get("nicho", "Curiosidades")
@@ -374,10 +455,7 @@ def executar_simulacao(tarefa: dict[str, Any], casa: dict[str, Any] | None) -> t
         if casa:
             _salvar_temas_pendentes(casa_slug, temas)
         out = video_pasta / "01-Roteiro" / "pautas_sugeridas.md"
-        out.write_text(
-            "# Pautas Geradas (Simulação)\n" + "\n".join(f"{i+1}. {t['titulo']}" for i, t in enumerate(temas)),
-            encoding="utf-8",
-        )
+        out.write_text("# Pautas Geradas (Simulação)\n" + "\n".join(f"{i+1}. {t['titulo']}" for i, t in enumerate(temas)), encoding="utf-8")
         arquivos = [str(out.relative_to(BASE_DIR))]
         status = "feito" if auto_casa or not aprov_cfg.get("tema", True) else "aguardando_aprovacao"
         proximo = "roteirista"
@@ -415,12 +493,15 @@ def executar_simulacao(tarefa: dict[str, Any], casa: dict[str, Any] | None) -> t
         resumo = "3 opções de texto e layout de thumbnail preparadas pelo Designer (Codex)."
         pergunta = "" if status == "feito" else "Escolha o texto da thumbnail."
     elif papel == "auditor":
+        nota_sim = 6.5 if "[FORCAR_NOTA_BAIXA]" in tarefa.get("instrucao", "") else 9.2
         aud = video_pasta / "03-Postar" / "auditoria.md"
-        aud.write_text("# Auditoria — Nota 9.2/10\n- Gancho forte nos 20s iniciais\n- Ritmo alinhado às referências\n- Narração e legendas conferidas.\n", encoding="utf-8")
+        aud.write_text(f"# Auditoria — Nota {nota_sim}/10\n- Gancho e ritmo conferidos.\n", encoding="utf-8")
         arquivos = [str(aud.relative_to(BASE_DIR))]
         status = "aguardando_aprovacao" if aprov_cfg.get("entrega", True) else "feito"
         proximo = "carteiro"
-        resumo = "Auditor aprovou roteiro, voz e edição (9.2/10). Aguardando liberação final."
+        nota_line = f"nota: {nota_sim}"
+        devolver_line = "devolver_para: editor" if nota_sim < 8.0 else ""
+        resumo = f"Auditoria concluída com nota {nota_sim}/10."
         pergunta = "" if status == "feito" else "Liberar entrega para o Carteiro?"
     elif papel == "carteiro":
         pkg_dir = CORREIO_DIR / casa_slug / video_pasta.name
@@ -441,7 +522,7 @@ def executar_simulacao(tarefa: dict[str, Any], casa: dict[str, Any] | None) -> t
         resumo = f"Pacote entregue no Correio ({pkg_dir.name})."
     elif papel == "organizador":
         org = video_pasta / "03-Postar" / "plano_publicacao.md"
-        org.write_text("# Plano de Publicação (Organizador)\n- Agendamento: Terça 18:00\n- Playlist: Documentários Principais\n- Comentário fixado e Post na Comunidade prontos.\n", encoding="utf-8")
+        org.write_text("# Plano de Publicação (Organizador)\n- Agendamento, playlist, comentário fixado e comunidade prontos.\n", encoding="utf-8")
         arquivos = [str(org.relative_to(BASE_DIR))]
         resumo = "Agendamento, playlists, tags e post da comunidade preparados."
     elif papel in ("cacador", "viabilidade", "estrategista", "analista", "bibliotecario"):
@@ -464,12 +545,19 @@ def executar_simulacao(tarefa: dict[str, Any], casa: dict[str, Any] | None) -> t
         with hist.open("a", encoding="utf-8") as fh:
             fh.write(f"{today_str()} | {papel} | {resumo}\n")
 
-    txt = "\n".join(
+    _append_live_log(tid, f"Etapa finalizada: {resumo}")
+    block = [
+        f"Simulação concluída para {papel} em {canal_dir.name}.",
+        "",
+        "=== RELATORIO VILA ===",
+        f"status: {status}",
+    ]
+    if nota_line:
+        block.append(nota_line)
+    if devolver_line:
+        block.append(devolver_line)
+    block.extend(
         [
-            f"Simulação concluída para {papel} em {canal_dir.name}.",
-            "",
-            "=== RELATORIO VILA ===",
-            f"status: {status}",
             f"resumo: {resumo}",
             f"arquivos: {';'.join(arquivos)}",
             f"proximo: {proximo}",
@@ -477,11 +565,10 @@ def executar_simulacao(tarefa: dict[str, Any], casa: dict[str, Any] | None) -> t
             "=== FIM ===",
         ]
     )
-    return 0, txt, 0.0
+    return 0, "\n".join(block), 0.0
 
 
 def atualizar_casa_apos_tarefa(casa_slug: str, papel: str, estado: str) -> None:
-    """Atualiza etapa_atual na casa em dados/vila.json."""
     if not casa_slug:
         return
 
@@ -502,8 +589,8 @@ def enfileirar_tarefa(
     motor: str | None = None,
     pai: str | None = None,
     video_pasta: str | None = None,
+    tentativa_auditoria: int = 0,
 ) -> dict[str, Any]:
-    """Cria nova tarefa na fila garantindo ID sequencial único."""
     catalogo = _carregar_catalogo()
     cfg = read_json(CONFIG_PATH, {})
     papel_info = catalogo.get("funcionarios", {}).get(papel, {})
@@ -544,6 +631,7 @@ def enfileirar_tarefa(
             "pergunta": "",
             "pai": pai,
             "video_pasta": vp,
+            "tentativa_auditoria": int(tentativa_auditoria),
         }
         tarefas.append(item)
         created.update(item)
@@ -562,15 +650,15 @@ def enfileirar_tarefa(
 
 
 def disparar_proximos_apos_conclusao(tarefa: dict[str, Any], prox: str) -> None:
-    """Encadeia próximos papéis (incluindo Narrador + Designer em paralelo após Roteirista)."""
     catalogo = _carregar_catalogo()
     casa_slug = tarefa.get("casa", "")
     papel = tarefa["papel"]
     vp = tarefa.get("video_pasta")
+    tent = int(tarefa.get("tentativa_auditoria", 0))
 
     if papel == "roteirista" and casa_slug:
-        enfileirar_tarefa(casa_slug, "narrador", f"Narrar roteiro aprovado ({tarefa['id']}).", pai=tarefa["id"], video_pasta=vp)
-        enfileirar_tarefa(casa_slug, "designer", f"Criar thumbnail para o roteiro ({tarefa['id']}).", pai=tarefa["id"], video_pasta=vp)
+        enfileirar_tarefa(casa_slug, "narrador", f"Narrar roteiro aprovado ({tarefa['id']}).", pai=tarefa["id"], video_pasta=vp, tentativa_auditoria=tent)
+        enfileirar_tarefa(casa_slug, "designer", f"Criar thumbnail para o roteiro ({tarefa['id']}).", pai=tarefa["id"], video_pasta=vp, tentativa_auditoria=tent)
         return
 
     if prox in catalogo.get("funcionarios", {}):
@@ -580,11 +668,16 @@ def disparar_proximos_apos_conclusao(tarefa: dict[str, Any], prox: str) -> None:
             instrucao=f"Continuar produção após {papel} ({tarefa['id']}).",
             pai=tarefa["id"],
             video_pasta=vp,
+            tentativa_auditoria=tent,
         )
 
 
 def processar_tarefa(tarefa: dict[str, Any]) -> dict[str, Any]:
-    """Executa uma tarefa individual, registra relatório e cria próxima etapa se aplicável."""
+    """Executa tarefa, suporta modo híbrido Python, cancelamento e loop automático do Auditor."""
+    tid = tarefa["id"]
+    if _is_cancelled(tid):
+        return {"id": tid, "estado": "cancelada", "resumo": "Cancelada antes de iniciar."}
+
     cfg = read_json(CONFIG_PATH, {})
     catalogo = _carregar_catalogo()
     papel = tarefa["papel"]
@@ -592,51 +685,69 @@ def processar_tarefa(tarefa: dict[str, Any]) -> dict[str, Any]:
     casa_slug = tarefa.get("casa", "")
     casa = _buscar_casa(casa_slug) if casa_slug else None
     modo = cfg.get("motores", {}).get("modo_execucao", "simulacao")
+    hibrido = bool(cfg.get("pipeline_hibrido", True))
     preferido = tarefa.get("motor") or papel_info.get("motor") or cfg.get("motores", {}).get("padrao", "opencode")
     motor = energia.escolher_motor_disponivel(preferido, cfg)
 
     cwd = (BASE_DIR / casa.get("pasta", f"canais/{casa_slug}")) if casa else BASE_DIR
     cwd.mkdir(parents=True, exist_ok=True)
     prompt_file, prompt_body = montar_prompt(tarefa, casa)
-    out_file = TAREFAS_DIR / f"{tarefa['id']}_out.txt"
+    out_file = TAREFAS_DIR / f"{tid}_out.txt"
+
+    _append_live_log(tid, f"Iniciando {papel} (modo={modo}, motor={motor})...")
 
     if modo == "simulacao":
         code, raw_text, custo = executar_simulacao(tarefa, casa)
         motor_usado = f"{motor} (simulação)"
+    elif hibrido and papel == "narrador" and casa and (casa.get("tts_motor") or "edge-tts").lower() in ("edge", "edge-tts"):
+        _append_live_log(tid, "Executando Pipeline Híbrido (Edge TTS local, 0 tokens)...")
+        vp = BASE_DIR / (tarefa.get("video_pasta") or f"canais/{casa_slug}/{time.strftime('%Y-%m')}/001")
+        hres = pipeline_hibrido.narrar_roteiro_hibrido(vp, casa.get("tts_motor", "edge-tts"), casa.get("tts_voz", "pt-BR-AntonioNeural"))
+        if hres["ok"]:
+            code, custo, motor_usado = 0, 0.0, "hibrido_python (edge-tts)"
+            raw_text = (
+                "=== RELATORIO VILA ===\n"
+                "status: feito\n"
+                f"resumo: {hres['resumo']}\n"
+                f"arquivos: {';'.join(hres['arquivos'])}\n"
+                "proximo: editor\n"
+                "pergunta: \n"
+                "=== FIM ==="
+            )
+        else:
+            code, custo, motor_usado = 1, 0.0, "hibrido_python (edge-tts)"
+            raw_text = f"Erro no pipeline híbrido: {hres.get('erro')}"
     else:
         motores_cfg = cfg.get("motores", {}).get("disponiveis", {})
         m_cfg = motores_cfg.get(motor, {})
         modelo = m_cfg.get("modelo") or catalogo.get("modelos", {}).get(motor, {}).get(papel_info.get("modelo", "producao"), "")
         if motor == "opencode":
-            code, raw_text, custo = executar_opencode(prompt_file, cwd, modelo=modelo)
+            code, raw_text, custo = executar_opencode(prompt_file, cwd, modelo=modelo, tid=tid)
         elif motor == "codex":
-            code, raw_text, custo = executar_codex(
-                prompt_body, cwd, out_file, modelo=modelo, sandbox=m_cfg.get("sandbox", "workspace-write")
-            )
+            code, raw_text, custo = executar_codex(prompt_body, cwd, out_file, modelo=modelo, sandbox=m_cfg.get("sandbox", "workspace-write"), tid=tid)
         elif motor == "claude":
-            code, raw_text, custo = executar_claude(
-                prompt_file, cwd, modelo=modelo, max_usd=float(papel_info.get("max_usd", 3.0))
-            )
+            code, raw_text, custo = executar_claude(prompt_file, cwd, modelo=modelo, max_usd=float(papel_info.get("max_usd", 3.0)), tid=tid)
         else:
             code, raw_text, custo = 1, f"Motor desconhecido: {motor}", 0.0
         motor_usado = motor
 
-        if code != 0 and LIMIT_PATTERNS.search(raw_text or "") and papel_info.get("reserva"):
+        if not _is_cancelled(tid) and code != 0 and LIMIT_PATTERNS.search(raw_text or "") and papel_info.get("reserva"):
             reserva = papel_info.get("reserva_motor") or cfg.get("motores", {}).get("reserva")
             if reserva and reserva != motor and motores_cfg.get(reserva, {}).get("ativo"):
-                append_mensagem(
-                    f"Limite em {motor}; alternando para reserva {reserva} ({tarefa['id']}).",
-                    tipo="aviso",
-                    casa=casa_slug,
-                    papel=papel,
-                )
+                _append_live_log(tid, f"Limite em {motor}; alternando para reserva {reserva}...")
+                append_mensagem(f"Limite em {motor}; alternando para reserva {reserva} ({tid}).", tipo="aviso", casa=casa_slug, papel=papel)
                 r_cfg = motores_cfg.get(reserva, {})
                 r_mod = r_cfg.get("modelo") or ""
                 if reserva == "codex":
-                    code, raw_text, custo = executar_codex(prompt_body, cwd, out_file, modelo=r_mod, sandbox=r_cfg.get("sandbox", "workspace-write"))
+                    code, raw_text, custo = executar_codex(prompt_body, cwd, out_file, modelo=r_mod, sandbox=r_cfg.get("sandbox", "workspace-write"), tid=tid)
                 elif reserva == "opencode":
-                    code, raw_text, custo = executar_opencode(prompt_file, cwd, modelo=r_mod)
+                    code, raw_text, custo = executar_opencode(prompt_file, cwd, modelo=r_mod, tid=tid)
                 motor_usado = reserva
+
+    if _is_cancelled(tid):
+        with _PROC_LOCK:
+            _CANCELLED_IDS.discard(tid)
+        return {"id": tid, "estado": "cancelada", "resumo": "Tarefa cancelada pelo usuário."}
 
     parsed = parse_relatorio(raw_text)
     if code != 0 and LIMIT_PATTERNS.search(raw_text or ""):
@@ -648,18 +759,49 @@ def processar_tarefa(tarefa: dict[str, Any]) -> dict[str, Any]:
     else:
         novo_estado = parsed["status"]
 
-    if custo == 0.0 and modo != "simulacao" and novo_estado in ("feito", "aguardando_aprovacao", "parcial"):
+    # Loop automático do Auditor (até max_devolucoes, padrão 2)
+    auto_devolvido_para = ""
+    if papel == "auditor" and parsed["nota"] is not None and casa:
+        regras = casa.get("auditor_regras") or {}
+        nota_min = float(regras.get("nota_minima", 8.0))
+        max_dev = max(0, min(3, int(regras.get("max_devolucoes", 2))))
+        tent = int(tarefa.get("tentativa_auditoria", 0))
+        if parsed["nota"] < nota_min:
+            if tent < max_dev:
+                alvo_dev = parsed["devolver_para"] if parsed["devolver_para"] in ("editor", "narrador", "roteirista", "designer", "pauteiro") else "editor"
+                auto_devolvido_para = alvo_dev
+                novo_estado = "feito"
+                parsed["proximo"] = "nenhum"
+                parsed["resumo"] = f"Nota {parsed['nota']:.1f} < {nota_min:.1f}: Auditor devolveu automaticamente para {alvo_dev} (tentativa {tent + 1}/{max_dev})."
+                lic = MEMORIA_DIR / casa_slug / "LICOES.txt"
+                lic.parent.mkdir(parents=True, exist_ok=True)
+                with lic.open("a", encoding="utf-8") as fh:
+                    fh.write(f"- [{today_str()} · Auto-Auditoria {tent + 1}/{max_dev}] Nota {parsed['nota']:.1f}: devolvido a {alvo_dev}.\n")
+                enfileirar_tarefa(
+                    casa=casa_slug,
+                    papel=alvo_dev,
+                    instrucao=f"[Auto-revisão do Auditor {tent + 1}/{max_dev}] Corrigir qualidade (nota {parsed['nota']:.1f} < {nota_min:.1f}).",
+                    pai=tid,
+                    video_pasta=tarefa.get("video_pasta"),
+                    tentativa_auditoria=tent + 1,
+                )
+            else:
+                novo_estado = "aguardando_aprovacao"
+                parsed["resumo"] = f"Nota {parsed['nota']:.1f} < {nota_min:.1f}, mas limite de {max_dev} devoluções automáticas atingido. Aguardando decisão humana."
+
+    if custo == 0.0 and modo != "simulacao" and not motor_usado.startswith("hibrido_") and novo_estado in ("feito", "aguardando_aprovacao", "parcial"):
         custo = 0.25
 
     if modo != "simulacao" and custo > 0:
-        energia.registrar_uso(motor_usado, casa_slug or "vila", papel, tarefa["id"], custo, cfg)
+        energia.registrar_uso(motor_usado, casa_slug or "vila", papel, tid, custo, cfg)
 
-    rel_path = TAREFAS_DIR / f"{tarefa['id']}.md"
+    rel_path = TAREFAS_DIR / f"{tid}.md"
     rel_md = (
-        f"# Tarefa {tarefa['id']} — {papel_info.get('nome', papel)}\n\n"
+        f"# Tarefa {tid} — {papel_info.get('nome', papel)}\n\n"
         f"- **Casa:** {casa_slug or 'Vila'}\n"
         f"- **Motor usado:** {motor_usado}\n"
         f"- **Estado final:** {novo_estado}\n"
+        f"- **Nota Auditor:** {parsed['nota'] if parsed['nota'] is not None else '—'}\n"
         f"- **Custo estimado (US$):** {custo:.2f}\n\n"
         f"## Resumo\n{parsed['resumo']}\n\n"
         f"## Saída\n```text\n{(raw_text or '').strip()[-6000:]}\n```\n"
@@ -668,7 +810,7 @@ def processar_tarefa(tarefa: dict[str, Any]) -> dict[str, Any]:
 
     def _finish(data: dict[str, Any]) -> dict[str, Any]:
         for t in data.get("tarefas", []):
-            if t.get("id") == tarefa["id"]:
+            if t.get("id") == tid:
                 t["estado"] = novo_estado
                 t["fim"] = now_iso()
                 t["custo_usd"] = round(custo, 4)
@@ -677,42 +819,29 @@ def processar_tarefa(tarefa: dict[str, Any]) -> dict[str, Any]:
                 t["arquivos"] = parsed["arquivos"]
                 t["proximo"] = parsed["proximo"]
                 t["pergunta"] = parsed["pergunta"]
+                t["nota"] = parsed["nota"]
                 t["motor_usado"] = motor_usado
         return data
 
     update_json(FILA_PATH, {"tarefas": []}, _finish)
     atualizar_casa_apos_tarefa(casa_slug, papel, novo_estado)
 
-    if novo_estado == "aguardando_aprovacao":
-        append_mensagem(
-            f"{papel_info.get('nome', papel)} aguarda seu OK em {casa_slug or 'Vila'}: {parsed['resumo']}",
-            tipo="aprovacao",
-            casa=casa_slug,
-            papel=papel,
-        )
+    if auto_devolvido_para:
+        append_mensagem(parsed["resumo"], tipo="ajuste", casa=casa_slug, papel=auto_devolvido_para)
+    elif novo_estado == "aguardando_aprovacao":
+        append_mensagem(f"{papel_info.get('nome', papel)} aguarda seu OK em {casa_slug or 'Vila'}: {parsed['resumo']}", tipo="aprovacao", casa=casa_slug, papel=papel)
     elif novo_estado == "falhou":
-        append_mensagem(
-            f"Falha em {papel_info.get('nome', papel)} ({casa_slug}): {parsed['resumo']}",
-            tipo="erro",
-            casa=casa_slug,
-            papel=papel,
-        )
+        append_mensagem(f"Falha em {papel_info.get('nome', papel)} ({casa_slug}): {parsed['resumo']}", tipo="erro", casa=casa_slug, papel=papel)
     elif novo_estado == "esperando_energia":
-        append_mensagem(f"{tarefa['id']} aguardando energia.", tipo="energia", casa=casa_slug, papel=papel)
+        append_mensagem(f"{tid} aguardando energia.", tipo="energia", casa=casa_slug, papel=papel)
     else:
-        append_mensagem(
-            f"{papel_info.get('nome', papel)} concluiu ({casa_slug or 'Vila'}): {parsed['resumo']}",
-            tipo="feito",
-            casa=casa_slug,
-            papel=papel,
-        )
+        append_mensagem(f"{papel_info.get('nome', papel)} concluiu ({casa_slug or 'Vila'}): {parsed['resumo']}", tipo="feito", casa=casa_slug, papel=papel)
         disparar_proximos_apos_conclusao(tarefa, parsed["proximo"])
 
-    return {"id": tarefa["id"], "estado": novo_estado, "resumo": parsed["resumo"]}
+    return {"id": tid, "estado": novo_estado, "resumo": parsed["resumo"], "auto_devolvido_para": auto_devolvido_para}
 
 
 def _despachar_consultorio_se_livre() -> None:
-    """Promove itens pendentes do Consultório (SUS) quando a casa fica ociosa."""
     vila = read_json(VILA_PATH, {"casas": []})
     fila = read_json(FILA_PATH, {"tarefas": []})
     ativas_por_casa = {
@@ -744,17 +873,11 @@ def _despachar_consultorio_se_livre() -> None:
 
     update_json(CONSULTORIO_PATH, {"agendamentos": []}, _mut)
     for item in promover:
-        enfileirar_tarefa(
-            casa=item["casa"],
-            papel=item.get("papel", "pauteiro"),
-            instrucao=item.get("instrucao", "Item agendado pelo Consultório (SUS)."),
-        )
+        enfileirar_tarefa(casa=item["casa"], papel=item.get("papel", "pauteiro"), instrucao=item.get("instrucao", "Item agendado pelo Consultório (SUS)."))
         append_mensagem(f"Consultório despachou '{item.get('papel')}' para {item['casa']}.", tipo="sistema", casa=item["casa"])
 
 
 class OperarioManager:
-    """Gerenciador de fila em segundo plano com paralelismo e Consultório automático."""
-
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._running = False
@@ -811,7 +934,6 @@ class OperarioManager:
             self._stop_event.wait(2.5)
 
     def rodar_ciclo(self) -> list[dict[str, Any]]:
-        """Seleciona até `vagas_operario` tarefas respeitando dependências internas."""
         _despachar_consultorio_se_livre()
         cfg = read_json(CONFIG_PATH, {})
         vagas = max(1, int(cfg.get("vagas_operario", 3)))
@@ -838,9 +960,7 @@ class OperarioManager:
                     continue
                 casa = t.get("casa") or ""
                 papel = t["papel"]
-                if casa in pausadas:
-                    continue
-                if (casa, papel) in ocupadas_papel:
+                if casa in pausadas or (casa, papel) in ocupadas_papel:
                     continue
                 if papel == "editor" and (casa, t.get("video_pasta")) in bloqueando_editor:
                     continue
@@ -882,8 +1002,7 @@ def main() -> None:
 
     mgr = OperarioManager()
     if args.once:
-        res = mgr.rodar_ciclo()
-        print(json.dumps(res, ensure_ascii=False, indent=2))
+        print(json.dumps(mgr.rodar_ciclo(), ensure_ascii=False, indent=2))
         return
     if args.loop:
         mgr.ligar()

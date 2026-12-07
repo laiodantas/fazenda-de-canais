@@ -16,6 +16,8 @@ from typing import Any
 import energia
 import lixeira
 import operario
+import pesquisador
+import pipeline_hibrido
 from storage import (
     APP_DIR,
     BASE_DIR,
@@ -46,30 +48,101 @@ HOUSE_COLORS = ["#ef4444", "#f59e0b", "#22c55e", "#0ea5e9", "#6366f1", "#a855f7"
 MANAGER = operario.OperarioManager()
 
 
-def _load_env_status() -> dict[str, bool]:
-    """Informa apenas se cada chave está preenchida no .env (nunca retorna os valores)."""
+ALLOWED_ENV_KEYS = [
+    "PEXELS_API_KEY",
+    "PIXABAY_API_KEY",
+    "CONTATO_USER_AGENT",
+    "ELEVENLABS_API_KEY",
+    "GEMINI_API_KEY",
+    "DARKPLANNER_API_KEY",
+    "OPENAI_API_KEY",
+    "YOUTUBE_API_KEY",
+]
+KIT_ENV_KEYS = {"PEXELS_API_KEY", "PIXABAY_API_KEY", "CONTATO_USER_AGENT", "ELEVENLABS_API_KEY", "GEMINI_API_KEY", "DARKPLANNER_API_KEY"}
+
+
+def _mask_secret(val: str) -> str:
+    s = (val or "").strip()
+    if not s:
+        return ""
+    return ("••••" + s[-4:]) if len(s) > 4 else "••••"
+
+
+def _load_env_masked() -> dict[str, dict[str, Any]]:
+    """Retorna apenas status e máscara (últimos 4 caracteres) de cada chave no .env."""
     env_path = BASE_DIR / ".env"
-    keys = [
-        "PEXELS_API_KEY",
-        "PIXABAY_API_KEY",
-        "ELEVENLABS_API_KEY",
-        "GEMINI_API_KEY",
-        "DARKPLANNER_API_KEY",
-        "OPENAI_API_KEY",
-        "YOUTUBE_API_KEY",
-    ]
-    status = {k: False for k in keys}
+    out = {k: {"configurada": False, "mascara": ""} for k in ALLOWED_ENV_KEYS}
     if not env_path.exists():
-        return status
+        return out
     for line in env_path.read_text(encoding="utf-8", errors="ignore").splitlines():
         s = line.strip()
         if not s or s.startswith("#") or "=" not in s:
             continue
         k, v = s.split("=", 1)
         k = k.strip()
-        if k in status and v.strip():
-            status[k] = True
-    return status
+        v = v.strip()
+        if k in out and v:
+            out[k] = {"configurada": True, "mascara": _mask_secret(v)}
+    return out
+
+
+def _load_env_status() -> dict[str, bool]:
+    masked = _load_env_masked()
+    return {k: v["configurada"] for k, v in masked.items()}
+
+
+def _write_env_file(path: Path, updates: dict[str, str]) -> None:
+    lines = path.read_text(encoding="utf-8", errors="ignore").splitlines() if path.exists() else []
+    seen = set()
+    out_lines = []
+    for line in lines:
+        s = line.strip()
+        if s and not s.startswith("#") and "=" in s:
+            k = s.split("=", 1)[0].strip()
+            if k in updates:
+                out_lines.append(f"{k}={updates[k]}")
+                seen.add(k)
+                continue
+        out_lines.append(line)
+    for k, v in updates.items():
+        if k not in seen:
+            out_lines.append(f"{k}={v}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+
+
+def _save_env_keys(raw_updates: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    clean: dict[str, str] = {}
+    for k, v in (raw_updates or {}).items():
+        if k not in ALLOWED_ENV_KEYS:
+            continue
+        val = str(v or "").replace("\r", "").replace("\n", "").strip()
+        if val == "__LIMPAR__":
+            clean[k] = ""
+        elif val:
+            clean[k] = val
+    if clean:
+        _write_env_file(BASE_DIR / ".env", clean)
+        kit_updates = {k: v for k, v in clean.items() if k in KIT_ENV_KEYS}
+        if kit_updates:
+            kit_env = BASE_DIR / "skills" / "Video-Cinematografico" / "config" / ".env"
+            _write_env_file(kit_env, kit_updates)
+    return _load_env_masked()
+
+
+def _thumbs_recentes(slug: str) -> list[str]:
+    achados: list[tuple[float, str]] = []
+    for raiz in (CANAIS_DIR / slug, CORREIO_DIR / slug):
+        if not raiz.exists():
+            continue
+        for f in raiz.rglob("*"):
+            if f.is_file() and f.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"):
+                try:
+                    achados.append((f.stat().st_mtime, str(f.relative_to(BASE_DIR)).replace("\\", "/")))
+                except OSError:
+                    pass
+    achados.sort(key=lambda x: x[0], reverse=True)
+    return [rel for _, rel in achados[:4]]
 
 
 def _listar_correio() -> list[dict[str, Any]]:
@@ -211,6 +284,17 @@ def montar_estado() -> dict[str, Any]:
                 estado_papel[p] = "dormindo" if casa.get("pausado") else "ocioso"
         casa["pendentes_por_papel"] = pendentes_papel
         casa["estado_por_papel"] = estado_papel
+        casa["thumbs_recentes"] = _thumbs_recentes(slug)
+        out_path = DADOS_DIR / "analise" / slug / "outliers_referencias.json"
+        if out_path.exists():
+            od = read_json(out_path, {})
+            casa["outliers_resumo"] = {
+                "atualizado": od.get("atualizado", ""),
+                "total_videos": od.get("total_videos", 0),
+                "top": od.get("top_outliers", [])[:8],
+            }
+        else:
+            casa["outliers_resumo"] = {"atualizado": "", "total_videos": 0, "top": []}
 
     padrao_motor = cfg.get("motores", {}).get("padrao", "opencode")
     pct_semana_padrao = float(en["motores"].get(padrao_motor, {}).get("pct_semana", 0.0))
@@ -552,6 +636,28 @@ class VilaHandler(BaseHTTPRequestHandler):
                 return self._serve_app_file("app.js", "application/javascript; charset=utf-8")
             if path == "/api/estado":
                 return self._send_json(montar_estado())
+            if path == "/api/chaves":
+                return self._send_json({"chaves": _load_env_masked()})
+            if path == "/api/tarefa/progresso":
+                tid = re.sub(r"[^a-zA-Z0-9_-]", "", qs.get("id", [""])[0])
+                fila = read_json(FILA_PATH, {"tarefas": []})
+                t_obj = next((t for t in fila.get("tarefas", []) if t.get("id") == tid), None)
+                live_p = (DADOS_DIR / "tarefas" / f"{tid}.live.log").resolve()
+                md_p = (DADOS_DIR / "tarefas" / f"{tid}.md").resolve()
+                log_txt = ""
+                if is_within(live_p, [DADOS_DIR / "tarefas"]) and live_p.exists():
+                    log_txt = live_p.read_text(encoding="utf-8", errors="replace")[-5000:]
+                elif is_within(md_p, [DADOS_DIR / "tarefas"]) and md_p.exists():
+                    log_txt = md_p.read_text(encoding="utf-8", errors="replace")[-5000:]
+                return self._send_json(
+                    {
+                        "id": tid,
+                        "estado": (t_obj or {}).get("estado", "desconhecido"),
+                        "motor_usado": (t_obj or {}).get("motor_usado", (t_obj or {}).get("motor", "")),
+                        "resumo": (t_obj or {}).get("resumo", ""),
+                        "log": log_txt,
+                    }
+                )
             if path == "/api/casa/memoria":
                 slug = safe_slug(qs.get("casa", [""])[0])
                 mem_dir = MEMORIA_DIR / slug
@@ -620,6 +726,43 @@ class VilaHandler(BaseHTTPRequestHandler):
         path = urllib.parse.urlparse(self.path).path
         try:
             body = self._read_json_body()
+            if path == "/api/tarefa/cancelar":
+                tid = re.sub(r"[^a-zA-Z0-9_-]", "", str(body.get("id") or ""))
+                if not tid:
+                    return self._send_json({"erro": "ID da tarefa obrigatório"}, 400)
+                return self._send_json(operario.cancelar_tarefa(tid))
+
+            if path == "/api/chaves":
+                masked = _save_env_keys(body.get("chaves") or body)
+                append_mensagem("Chaves de API (.env) atualizadas com segurança.", tipo="sistema")
+                return self._send_json({"ok": True, "chaves": masked})
+
+            if path == "/api/motores/testar":
+                resultados = {m: pipeline_hibrido.testar_conexao_cli(m) for m in ("opencode", "codex", "claude", "ffmpeg", "yt-dlp")}
+                return self._send_json({"ok": True, "resultados": resultados})
+
+            if path == "/api/pauteiro/coletar_outliers":
+                slug = safe_slug(body.get("casa") or "")
+                urls = body.get("referencias")
+                if isinstance(urls, str):
+                    urls = [r.strip() for r in urls.splitlines() if r.strip()]
+                if not urls:
+                    vila = read_json(VILA_PATH, {"casas": []})
+                    casa_obj = next((c for c in vila.get("casas", []) if c.get("slug") == slug), None)
+                    urls = (casa_obj or {}).get("referencias") or []
+                res = pesquisador.coletar_outliers_canais(urls, slug, limite_por_canal=int(body.get("limite") or 12))
+                if res.get("ok"):
+                    append_mensagem(f"yt-dlp coletou {res['total_videos']} vídeo(s) de {res['canais_lidos']} referência(s) para {slug}.", tipo="feito", casa=slug, papel="pauteiro")
+                return self._send_json(res, 200 if res.get("ok") else 400)
+
+            if path == "/api/narrador/amostra":
+                slug = safe_slug(body.get("casa") or "navio-teste")
+                provedor = str(body.get("tts_motor") or "edge-tts")
+                voz = str(body.get("tts_voz") or "pt-BR-AntonioNeural")
+                texto = str(body.get("texto") or "")
+                res = pipeline_hibrido.gerar_amostra_voz(slug, provedor=provedor, voz=voz, texto=texto)
+                return self._send_json(res, 200 if res.get("ok") else 400)
+
             if path == "/api/tarefa":
                 casa = (body.get("casa") or "").strip()
                 papel = (body.get("papel") or "").strip()
@@ -806,6 +949,8 @@ class VilaHandler(BaseHTTPRequestHandler):
                         m["reserva"] = str(body["reserva"])
                     if "limite_rotacao_pct" in body:
                         m["limite_rotacao_pct"] = float(body["limite_rotacao_pct"])
+                    if "pipeline_hibrido" in body:
+                        cfg["pipeline_hibrido"] = bool(body["pipeline_hibrido"])
                     return cfg
 
                 cfg = update_json(CONFIG_PATH, {}, _upd_cfg)
