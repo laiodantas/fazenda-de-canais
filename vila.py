@@ -1,0 +1,1041 @@
+"""Servidor local da Vila dos Canais · MarineFord (127.0.0.1) e API REST completa."""
+from __future__ import annotations
+
+import argparse
+import json
+import mimetypes
+import re
+import time
+import urllib.parse
+import webbrowser
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import energia
+import lixeira
+import operario
+from storage import (
+    APP_DIR,
+    BASE_DIR,
+    CANAIS_DIR,
+    CORREIO_DIR,
+    DADOS_DIR,
+    FUNCIONARIOS_DIR,
+    MEMORIA_DIR,
+    RELATORIOS_DIR,
+    append_mensagem,
+    is_within,
+    now_iso,
+    read_json,
+    safe_slug,
+    today_str,
+    update_json,
+)
+
+CONFIG_PATH = BASE_DIR / "config.json"
+VILA_PATH = DADOS_DIR / "vila.json"
+FILA_PATH = DADOS_DIR / "fila.json"
+MENSAGENS_PATH = DADOS_DIR / "mensagens.json"
+CONSULTORIO_PATH = DADOS_DIR / "consultorio.json"
+CEREBRO_DIR = DADOS_DIR / "cerebro"
+CATALOGO_PATH = FUNCIONARIOS_DIR / "catalogo.json"
+
+HOUSE_COLORS = ["#ef4444", "#f59e0b", "#22c55e", "#0ea5e9", "#6366f1", "#a855f7"]
+MANAGER = operario.OperarioManager()
+
+
+def _load_env_status() -> dict[str, bool]:
+    """Informa apenas se cada chave está preenchida no .env (nunca retorna os valores)."""
+    env_path = BASE_DIR / ".env"
+    keys = [
+        "PEXELS_API_KEY",
+        "PIXABAY_API_KEY",
+        "ELEVENLABS_API_KEY",
+        "GEMINI_API_KEY",
+        "DARKPLANNER_API_KEY",
+        "OPENAI_API_KEY",
+        "YOUTUBE_API_KEY",
+    ]
+    status = {k: False for k in keys}
+    if not env_path.exists():
+        return status
+    for line in env_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        s = line.strip()
+        if not s or s.startswith("#") or "=" not in s:
+            continue
+        k, v = s.split("=", 1)
+        k = k.strip()
+        if k in status and v.strip():
+            status[k] = True
+    return status
+
+
+def _listar_correio() -> list[dict[str, Any]]:
+    pacotes: list[dict[str, Any]] = []
+    if not CORREIO_DIR.exists():
+        return pacotes
+    for casa_dir in sorted(CORREIO_DIR.iterdir()):
+        if not casa_dir.is_dir():
+            continue
+        for vid_dir in sorted(casa_dir.iterdir()):
+            if not vid_dir.is_dir():
+                continue
+            pkg_md = vid_dir / "PACOTE.md"
+            arquivos = [f.name for f in sorted(vid_dir.iterdir()) if f.is_file()]
+            pacotes.append(
+                {
+                    "casa": casa_dir.name,
+                    "video": vid_dir.name,
+                    "caminho": str(vid_dir.relative_to(BASE_DIR)).replace("\\", "/"),
+                    "arquivos": arquivos,
+                    "pacote_md": pkg_md.read_text(encoding="utf-8") if pkg_md.exists() else "",
+                    "postado": (vid_dir / ".postado").exists(),
+                }
+            )
+    return pacotes
+
+
+def _listar_relatorios() -> list[dict[str, str]]:
+    if not RELATORIOS_DIR.exists():
+        return []
+    return [
+        {"nome": p.name, "caminho": str(p.relative_to(BASE_DIR)).replace("\\", "/")}
+        for p in sorted(RELATORIOS_DIR.glob("*.md"), reverse=True)[:40]
+    ]
+
+
+def _contar_registros_servidor() -> int:
+    total = 0
+    if MEMORIA_DIR.exists():
+        for f in MEMORIA_DIR.rglob("*"):
+            if f.is_file() and f.suffix.lower() in (".txt", ".md"):
+                total += sum(1 for ln in f.read_text(encoding="utf-8", errors="ignore").splitlines() if ln.strip())
+    if (DADOS_DIR / "tarefas").exists():
+        total += len(list((DADOS_DIR / "tarefas").glob("T-*.md")))
+    if CEREBRO_DIR.exists():
+        for cf in CEREBRO_DIR.glob("*.json"):
+            data = read_json(cf, {"conversas": []})
+            for conv in data.get("conversas", []):
+                total += len(conv.get("mensagens", []))
+    return total
+
+
+def _cerebro_resumo() -> dict[str, int]:
+    res: dict[str, int] = {}
+    if not CEREBRO_DIR.exists():
+        return res
+    for cf in CEREBRO_DIR.glob("*.json"):
+        data = read_json(cf, {"conversas": []})
+        res[cf.stem] = len(data.get("conversas", []))
+    return res
+
+
+def montar_estado() -> dict[str, Any]:
+    """Constrói o snapshot completo consumido pelo painel Vila dos Canais."""
+    cfg = read_json(CONFIG_PATH, {})
+    vila = read_json(VILA_PATH, {"casas": []})
+    fila = read_json(FILA_PATH, {"tarefas": []})
+    msgs = read_json(MENSAGENS_PATH, {"mensagens": []})
+    consultorio = read_json(CONSULTORIO_PATH, {"agendamentos": []})
+    catalogo = read_json(CATALOGO_PATH, {"funcionarios": {}, "ordem": []})
+    en = energia.status_energia(cfg)
+
+    tarefas = fila.get("tarefas", [])
+    aprovacoes = [t for t in tarefas if t.get("estado") == "aguardando_aprovacao"]
+    casas_ativas = [c for c in vila.get("casas", []) if not c.get("arquivado")]
+    pacotes_correio = _listar_correio()
+
+    trabalhando_total = sum(1 for t in tarefas if t.get("estado") == "fazendo")
+
+    for idx, casa in enumerate(casas_ativas):
+        slug = casa["slug"]
+        casa.setdefault("numero", idx + 1)
+        casa.setdefault("cor", HOUSE_COLORS[idx % len(HOUSE_COLORS)])
+        casa.setdefault("entregas", 0)
+        casa.setdefault("temas_pendentes", [])
+        casa.setdefault("referencias", [])
+        casa.setdefault("prompt_pauteiro", "")
+        casa.setdefault("tts_motor", cfg.get("audio", {}).get("motor", "edge-tts"))
+        casa.setdefault("tts_voz", cfg.get("audio", {}).get("vozes", {}).get(slug, "pt-BR-AntonioNeural"))
+        casa.setdefault(
+            "auditor_regras",
+            {"duracao_min": 8, "duracao_max": 15, "checar_gancho": True, "checar_referencias": True, "checar_narracao": True, "checar_repeticao": True, "notas_extras": ""},
+        )
+
+        t_casa = [t for t in tarefas if t.get("casa") == slug]
+        ativa = next((t for t in reversed(t_casa) if t.get("estado") == "fazendo"), None)
+        pend = next((t for t in reversed(t_casa) if t.get("estado") == "aguardando_aprovacao"), None)
+        erro = next((t for t in reversed(t_casa) if t.get("estado") == "falhou"), None)
+        na_fila = [t for t in t_casa if t.get("estado") in ("fila", "esperando_energia")]
+        if casa.get("pausado"):
+            estado_visual = "pausado"
+        elif ativa:
+            estado_visual = "fazendo"
+        elif pend:
+            estado_visual = "aguardando_aprovacao"
+        elif erro and not na_fila:
+            estado_visual = "falhou"
+        elif na_fila:
+            estado_visual = na_fila[0]["estado"]
+        else:
+            estado_visual = "ocioso"
+        casa["estado_visual"] = estado_visual
+        casa["tarefa_atual"] = ativa or pend or (na_fila[0] if na_fila else None)
+        casa["total_fila"] = len(na_fila)
+
+        # Contadores da esteira de vídeos (5 colunas) e pendências por papel
+        ativos_e_pend = [t for t in t_casa if t.get("estado") in ("fila", "fazendo", "aguardando_aprovacao", "esperando_energia")]
+        casa["esteira"] = {
+            "roteiro": sum(1 for t in ativos_e_pend if t["papel"] in ("pauteiro", "roteirista")),
+            "voz_thumb": sum(1 for t in ativos_e_pend if t["papel"] in ("narrador", "designer")),
+            "edicao": sum(1 for t in ativos_e_pend if t["papel"] == "editor"),
+            "auditoria": sum(1 for t in ativos_e_pend if t["papel"] == "auditor"),
+            "prontos": sum(1 for p in pacotes_correio if p["casa"] == slug and not p["postado"]) + int(casa.get("entregas", 0)),
+        }
+        pendentes_papel: dict[str, int] = {}
+        estado_papel: dict[str, str] = {}
+        for p in ("designer", "pauteiro", "roteirista", "narrador", "editor", "auditor"):
+            tp = [t for t in t_casa if t["papel"] == p]
+            pendentes_papel[p] = sum(1 for t in tp if t["estado"] == "aguardando_aprovacao")
+            if any(t["estado"] == "fazendo" for t in tp):
+                estado_papel[p] = "fazendo"
+            elif pendentes_papel[p] > 0:
+                estado_papel[p] = "aguardando_aprovacao"
+            elif any(t["estado"] in ("fila", "esperando_energia") for t in tp):
+                estado_papel[p] = "fila"
+            elif any(t["estado"] == "falhou" for t in tp):
+                estado_papel[p] = "falhou"
+            else:
+                estado_papel[p] = "dormindo" if casa.get("pausado") else "ocioso"
+        casa["pendentes_por_papel"] = pendentes_papel
+        casa["estado_por_papel"] = estado_papel
+
+    padrao_motor = cfg.get("motores", {}).get("padrao", "opencode")
+    pct_semana_padrao = float(en["motores"].get(padrao_motor, {}).get("pct_semana", 0.0))
+    energia_restante = max(0, round(100.0 - pct_semana_padrao))
+
+    agendamentos = consultorio.get("agendamentos", [])
+    ag_pendentes = [a for a in agendamentos if a.get("estado") == "pendente"]
+
+    return {
+        "agora": now_iso(),
+        "config": cfg,
+        "operario_ligado": MANAGER.ativo,
+        "ambiente": operario.detectar_ferramentas(),
+        "chaves": _load_env_status(),
+        "catalogo": catalogo,
+        "kpis": {
+            "total_casas": len(casas_ativas),
+            "total_funcionarios": 10 + len(casas_ativas) * 6,
+            "trabalhando": trabalhando_total,
+            "esperando_ok": len(aprovacoes),
+            "energia_pct": energia_restante,
+        },
+        "casas": casas_ativas,
+        "fila": tarefas[-140:],
+        "aprovacoes": aprovacoes,
+        "energia": en,
+        "servidor": {"total_registros": _contar_registros_servidor()},
+        "consultorio": {"agendamentos": agendamentos[-30:], "ocupados": len(ag_pendentes), "capacidade": 10},
+        "cerebro_resumo": _cerebro_resumo(),
+        "mensagens": msgs.get("mensagens", [])[-60:],
+        "correio": pacotes_correio,
+        "relatorios": _listar_relatorios(),
+    }
+
+
+def _criar_casa(body: dict[str, Any]) -> dict[str, Any]:
+    nome = (body.get("nome") or "").strip()
+    if not nome:
+        raise ValueError("Informe o nome do canal.")
+    slug = safe_slug(body.get("slug") or nome)
+    vila = read_json(VILA_PATH, {"casas": []})
+    ativas = [c for c in vila.get("casas", []) if not c.get("arquivado")]
+    if any(c.get("slug") == slug for c in ativas):
+        slug = f"{slug}-{int(time.time()) % 1000}"
+
+    numero = max([int(c.get("numero", 0)) for c in ativas] + [0]) + 1
+    pasta_rel = f"canais/{slug}"
+    canal_dir = BASE_DIR / pasta_rel
+    for sub in ("01-Roteiro", "02-Audio", "03-Postar", "04-Material"):
+        (canal_dir / sub).mkdir(parents=True, exist_ok=True)
+
+    mem_dir = MEMORIA_DIR / slug
+    mem_dir.mkdir(parents=True, exist_ok=True)
+    nicho = (body.get("nicho") or "Curiosidades").strip()
+    idioma = (body.get("idioma") or "pt-BR").strip()
+    pais = (body.get("pais") or "BR").strip()
+    formato = (body.get("formato") or "Vídeo longo (8–12 min)").strip()
+    freq = int(body.get("videos_semana") or 3)
+    publico = (body.get("publico") or "Público geral interessado no nicho.").strip()
+    estilo = (body.get("estilo_visual") or "Documentário cinematográfico").strip()
+    tts_motor = (body.get("tts_motor") or "edge-tts").strip()
+    tts_voz = (body.get("tts_voz") or "pt-BR-AntonioNeural").strip()
+    cor = (body.get("cor") or HOUSE_COLORS[(numero - 1) % len(HOUSE_COLORS)]).strip()
+    refs = [r.strip() for r in str(body.get("referencias") or "").splitlines() if r.strip()]
+    prompt_pauteiro = (body.get("prompt_pauteiro") or f"Pesquisar os melhores temas virais dos canais de referência em {nicho}.").strip()
+
+    (mem_dir / "CANAL.txt").write_text(
+        f"nome: {nome}\nslug: {slug}\nlink: {body.get('link','')}\nnicho: {nicho}\nidioma: {idioma}\npais: {pais}\nformato: {formato}\nfrequencia: {freq} videos/semana\npasta: {pasta_rel}\n",
+        encoding="utf-8",
+    )
+    (mem_dir / "PUBLICO.txt").write_text(publico + "\n", encoding="utf-8")
+    (mem_dir / "ESTILO.txt").write_text(f"visual: {estilo}\ntts_motor: {tts_motor}\nvoz: {tts_voz}\n", encoding="utf-8")
+    (mem_dir / "HISTORICO.txt").write_text(f"{today_str()} | Pedreiro | Casa {numero} ({nome}) construída.\n", encoding="utf-8")
+    (mem_dir / "LICOES.txt").write_text("- Manter abertura distinta em cada vídeo.\n", encoding="utf-8")
+    (mem_dir / "PERFIL_CANAL.md").write_text(f"# {nome}\n\nNicho: {nicho} · Idioma: {idioma}\n", encoding="utf-8")
+    (mem_dir / "PLANO_30_DIAS.md").write_text(f"# Plano 30 dias — {nome}\n\nMeta: {freq} vídeos/semana.\n", encoding="utf-8")
+
+    nova = {
+        "numero": numero,
+        "slug": slug,
+        "nome": nome,
+        "link": body.get("link", ""),
+        "nicho": nicho,
+        "idioma": idioma,
+        "pais": pais,
+        "publico": publico,
+        "formato": formato,
+        "estilo_visual": estilo,
+        "cor": cor,
+        "nota": "B",
+        "entregas": 0,
+        "pausado": False,
+        "automatico": bool(body.get("automatico", False)),
+        "arquivado": False,
+        "pasta": pasta_rel,
+        "videos_semana": freq,
+        "etapa_atual": "pedreiro",
+        "ultimo_video": "001",
+        "prompt_pauteiro": prompt_pauteiro,
+        "referencias": refs,
+        "tts_motor": tts_motor,
+        "tts_voz": tts_voz,
+        "auditor_regras": {
+            "duracao_min": 8,
+            "duracao_max": 15,
+            "checar_gancho": True,
+            "checar_referencias": True,
+            "checar_narracao": True,
+            "checar_repeticao": True,
+            "notas_extras": "",
+        },
+        "temas_pendentes": [],
+    }
+
+    def _mutate(data: dict[str, Any]) -> dict[str, Any]:
+        data.setdefault("casas", []).append(nova)
+        return data
+
+    update_json(VILA_PATH, {"casas": []}, _mutate)
+    append_mensagem(f"Pedreiro construiu CASA {numero} ({nome} · {nicho}).", tipo="sistema", casa=slug, papel="pedreiro")
+    if body.get("iniciar_pauta", True):
+        operario.enfileirar_tarefa(slug, "pauteiro", f"Pesquisar 5 temas iniciais para {nome} ({nicho}).")
+    return nova
+
+
+def _aprovar_tarefa(body: dict[str, Any]) -> dict[str, Any]:
+    tid = (body.get("tarefa") or "").strip()
+    decisao = (body.get("decisao") or "aprovar").strip().lower()
+    comentario = (body.get("comentario") or "").strip()
+    if not tid:
+        raise ValueError("ID da tarefa é obrigatório.")
+
+    alvo: dict[str, Any] = {}
+
+    def _mutate(data: dict[str, Any]) -> dict[str, Any]:
+        for t in data.get("tarefas", []):
+            if t.get("id") == tid:
+                alvo.update(t)
+                t["estado"] = "feito"
+                t["fim"] = now_iso()
+                if decisao == "aprovar":
+                    if comentario:
+                        t["comentario_dono"] = comentario
+                else:
+                    t["ajuste_solicitado"] = comentario or "Ajustar conforme revisão do dono."
+        return data
+
+    update_json(FILA_PATH, {"tarefas": []}, _mutate)
+    if not alvo:
+        raise ValueError("Tarefa não encontrada.")
+
+    casa = alvo.get("casa", "")
+    papel = alvo.get("papel", "")
+    prox = alvo.get("proximo", "nenhum")
+
+    if casa and comentario:
+        lic_path = MEMORIA_DIR / casa / "LICOES.txt"
+        lic_path.parent.mkdir(parents=True, exist_ok=True)
+        with lic_path.open("a", encoding="utf-8") as fh:
+            fh.write(f"- [{today_str()} · {papel}] {comentario}\n")
+
+    if decisao == "aprovar":
+        append_mensagem(f"Aprovado ({tid} · {papel}).", tipo="aprovado", casa=casa, papel=papel)
+        if papel == "roteirista" and casa:
+            t1 = operario.enfileirar_tarefa(casa, "narrador", f"Narrar roteiro aprovado ({tid}).", pai=tid, video_pasta=alvo.get("video_pasta"))
+            t2 = operario.enfileirar_tarefa(casa, "designer", f"Criar thumbnail do roteiro ({tid}).", pai=tid, video_pasta=alvo.get("video_pasta"))
+            return {"ok": True, "decisao": "aprovar", "proxima_tarefa": t1["id"], "paralela": t2["id"]}
+        catalogo = read_json(CATALOGO_PATH, {"funcionarios": {}})
+        if prox in catalogo.get("funcionarios", {}):
+            extra = f" Comentário: {comentario}" if comentario else ""
+            nova = operario.enfileirar_tarefa(
+                casa=casa,
+                papel=prox,
+                instrucao=f"Seguir após aprovação de {papel} ({tid}).{extra}",
+                pai=tid,
+                video_pasta=alvo.get("video_pasta"),
+            )
+            return {"ok": True, "decisao": "aprovar", "proxima_tarefa": nova["id"]}
+        return {"ok": True, "decisao": "aprovar", "proxima_tarefa": None}
+
+    nova = operario.enfileirar_tarefa(
+        casa=casa,
+        papel=papel,
+        instrucao=f"Refazer {papel} ({tid}) com ajuste: {comentario or 'melhorar qualidade e gancho.'}",
+        pai=tid,
+        video_pasta=alvo.get("video_pasta"),
+    )
+    append_mensagem(f"Ajuste pedido para {papel} ({tid}).", tipo="ajuste", casa=casa, papel=papel)
+    return {"ok": True, "decisao": "ajuste", "proxima_tarefa": nova["id"]}
+
+
+def _aprovar_temas_pauteiro(body: dict[str, Any]) -> dict[str, Any]:
+    slug = safe_slug(body.get("casa") or "")
+    selecionados = list(body.get("selecionados") or [])
+    reprocurar = bool(body.get("reprocurar", False))
+
+    casa_temas: list[dict[str, Any]] = []
+
+    def _mut_vila(data: dict[str, Any]) -> dict[str, Any]:
+        for c in data.get("casas", []):
+            if c.get("slug") == slug:
+                casa_temas.extend(c.get("temas_pendentes") or [])
+                if reprocurar or selecionados:
+                    c["temas_pendentes"] = []
+        return data
+
+    update_json(VILA_PATH, {"casas": []}, _mut_vila)
+
+    # Fecha tarefas aguardando_aprovacao do pauteiro nesta casa
+    def _close_pauteiro(data: dict[str, Any]) -> dict[str, Any]:
+        for t in data.get("tarefas", []):
+            if t.get("casa") == slug and t.get("papel") == "pauteiro" and t.get("estado") == "aguardando_aprovacao":
+                t["estado"] = "feito"
+                t["fim"] = now_iso()
+        return data
+
+    update_json(FILA_PATH, {"tarefas": []}, _close_pauteiro)
+
+    if reprocurar:
+        t = operario.enfileirar_tarefa(slug, "pauteiro", "Nenhuma pauta anterior serviu; pesquisar novos temas nas referências.")
+        append_mensagem(f"Pauteiro vai reprocurar temas para {slug}.", tipo="ajuste", casa=slug, papel="pauteiro")
+        return {"ok": True, "reprocurar": True, "tarefa": t["id"]}
+
+    escolhidos = [tm for tm in casa_temas if tm.get("id") in selecionados]
+    if not escolhidos and casa_temas:
+        escolhidos = [casa_temas[0]]
+    criadas = []
+    for tm in escolhidos:
+        t = operario.enfileirar_tarefa(
+            casa=slug,
+            papel="roteirista",
+            instrucao=f"Escrever roteiro completo para o tema aprovado: '{tm['titulo']}' (Gancho: {tm.get('gancho','')}).",
+        )
+        criadas.append(t["id"])
+    append_mensagem(f"{len(criadas)} tema(s) aprovado(s) no Pauteiro de {slug} → Roteirista.", tipo="aprovado", casa=slug, papel="pauteiro")
+    return {"ok": True, "criadas": criadas}
+
+
+def _cerebro_responder(slug: str, cid: str | None, msg: str) -> dict[str, Any]:
+    CEREBRO_DIR.mkdir(parents=True, exist_ok=True)
+    path = CEREBRO_DIR / f"{slug}.json"
+    cfg = read_json(CONFIG_PATH, {})
+    modo = cfg.get("motores", {}).get("modo_execucao", "simulacao")
+    mem_dir = MEMORIA_DIR / slug
+    canal_txt = (mem_dir / "CANAL.txt").read_text(encoding="utf-8", errors="ignore") if (mem_dir / "CANAL.txt").exists() else ""
+    lic_txt = (mem_dir / "LICOES.txt").read_text(encoding="utf-8", errors="ignore") if (mem_dir / "LICOES.txt").exists() else ""
+
+    if modo == "real":
+        prompt = (
+            f"Você é o Grande Cérebro estratégico do canal `{slug}`.\n"
+            f"Memória isolada deste canal:\n{canal_txt}\n{lic_txt}\n\n"
+            f"Pedido do usuário: {msg}\nResponda de forma prática com ideias de títulos, ganchos, análise de retenção/CTR e próximos passos."
+        )
+        pfile = DADOS_DIR / "tarefas" / f"cerebro_{slug}_{int(time.time())}.md"
+        pfile.parent.mkdir(parents=True, exist_ok=True)
+        pfile.write_text(prompt, encoding="utf-8")
+        motor = cfg.get("motores", {}).get("padrao", "opencode")
+        if motor == "codex":
+            _, reply, _ = operario.executar_codex(prompt, BASE_DIR, pfile.with_suffix(".out.txt"))
+        else:
+            _, reply, _ = operario.executar_opencode(pfile, BASE_DIR)
+        reply = reply.strip() or "Análise concluída pelo Grande Cérebro."
+    else:
+        reply = (
+            f"**Análise do Grande Cérebro (memória isolada de `{slug}`):**\n"
+            f"Com base no perfil do canal e nas lições registradas:\n"
+            f"1. **Diagnóstico:** Reforce os primeiros 20s com pergunta aberta + promessa clara sem entregar o final.\n"
+            f"2. **3 Sugestões de Pauta:**\n"
+            f"   - *O Arquivo Secreto que Mudou a Versão Oficial*\n"
+            f"   - *Por que Ninguém Conseguiu Explicar Esse Caso em 50 Anos*\n"
+            f"   - *3 Erros Escondidos que Custaram uma Fortuna*\n"
+            f"3. **Próxima ação:** Clique em **Enviar tudo ao Pauteiro** ou **Pedir shorts ao Shorteiro** no topo para transformar esta conversa em produção."
+        )
+
+    conv_id = cid or f"C-{int(time.time())}"
+    out_conv: dict[str, Any] = {}
+
+    def _mut(data: dict[str, Any]) -> dict[str, Any]:
+        convs = data.setdefault("conversas", [])
+        conv = next((c for c in convs if c["id"] == conv_id), None)
+        if not conv:
+            conv = {"id": conv_id, "titulo": msg[:48], "criada": now_iso(), "mensagens": []}
+            convs.append(conv)
+        conv["mensagens"].append({"ts": now_iso(), "autor": "voce", "texto": msg})
+        conv["mensagens"].append({"ts": now_iso(), "autor": "cerebro", "texto": reply})
+        out_conv.update(conv)
+        return data
+
+    update_json(path, {"conversas": []}, _mut)
+    return out_conv
+
+
+class VilaHandler(BaseHTTPRequestHandler):
+    """Handler HTTP local da Vila dos Canais."""
+
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        return
+
+    def _send_json(self, payload: Any, status: int = 200) -> None:
+        raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _send_bytes(self, data: bytes, ctype: str, status: int = 200, extra: dict[str, str] | None = None) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(data)))
+        if extra:
+            for k, v in extra.items():
+                self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _read_json_body(self) -> dict[str, Any]:
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0:
+            return {}
+        raw = self.rfile.read(min(length, 2_000_000))
+        return json.loads(raw.decode("utf-8"))
+
+    def do_GET(self) -> None:  # noqa: N802
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        qs = urllib.parse.parse_qs(parsed.query)
+
+        try:
+            if path in ("/", "/index.html"):
+                return self._serve_app_file("index.html", "text/html; charset=utf-8")
+            if path == "/app.css":
+                return self._serve_app_file("app.css", "text/css; charset=utf-8")
+            if path == "/app.js":
+                return self._serve_app_file("app.js", "application/javascript; charset=utf-8")
+            if path == "/api/estado":
+                return self._send_json(montar_estado())
+            if path == "/api/casa/memoria":
+                slug = safe_slug(qs.get("casa", [""])[0])
+                mem_dir = MEMORIA_DIR / slug
+                arquivos = {}
+                if mem_dir.exists():
+                    for f in sorted(mem_dir.iterdir()):
+                        if f.is_file() and f.suffix.lower() in (".txt", ".md"):
+                            arquivos[f.name] = f.read_text(encoding="utf-8", errors="replace")
+                return self._send_json({"casa": slug, "arquivos": arquivos})
+            if path == "/api/casa/midia":
+                slug = safe_slug(qs.get("casa", [""])[0])
+                canal_dir = CANAIS_DIR / slug
+                videos, capas, docs = [], [], []
+                if canal_dir.exists():
+                    for f in sorted(canal_dir.rglob("*")):
+                        if not f.is_file():
+                            continue
+                        rel = str(f.relative_to(BASE_DIR)).replace("\\", "/")
+                        ext = f.suffix.lower()
+                        if ext in (".mp4", ".webm", ".mov"):
+                            videos.append({"nome": f.name, "caminho": rel})
+                        elif ext in (".png", ".jpg", ".jpeg", ".webp"):
+                            capas.append({"nome": f.name, "caminho": rel})
+                        elif ext in (".md", ".txt", ".srt", ".json"):
+                            docs.append({"nome": f.name, "caminho": rel})
+                return self._send_json({"casa": slug, "videos": videos, "capas": capas, "docs": docs})
+            if path == "/api/cerebro/historico":
+                slug = safe_slug(qs.get("casa", [""])[0])
+                data = read_json(CEREBRO_DIR / f"{slug}.json", {"conversas": []})
+                return self._send_json({"casa": slug, "conversas": data.get("conversas", [])})
+            if path == "/api/memoria/exportar":
+                chunks = [f"# Exportação de Memória da Vila ({now_iso()})\n"]
+                if MEMORIA_DIR.exists():
+                    for casa_dir in sorted(MEMORIA_DIR.iterdir()):
+                        if not casa_dir.is_dir():
+                            continue
+                        chunks.append(f"\n## Casa: {casa_dir.name}\n")
+                        for f in sorted(casa_dir.iterdir()):
+                            if f.is_file():
+                                chunks.append(f"### {f.name}\n{f.read_text(encoding='utf-8', errors='replace')}\n")
+                payload = "\n".join(chunks).encode("utf-8")
+                return self._send_bytes(
+                    payload,
+                    "text/plain; charset=utf-8",
+                    extra={"Content-Disposition": f'attachment; filename="vila_memoria_{today_str()}.txt"'},
+                )
+            if path == "/api/relatorio":
+                nome = qs.get("nome", [""])[0]
+                alvo = (RELATORIOS_DIR / Path(nome).name).resolve()
+                if not is_within(alvo, [RELATORIOS_DIR]) or not alvo.exists():
+                    return self._send_json({"erro": "Relatório não encontrado"}, 404)
+                return self._send_json({"nome": alvo.name, "conteudo": alvo.read_text(encoding="utf-8", errors="replace")})
+            if path == "/api/tarefa/log":
+                tid = re.sub(r"[^a-zA-Z0-9_-]", "", qs.get("id", [""])[0])
+                alvo = (DADOS_DIR / "tarefas" / f"{tid}.md").resolve()
+                if not is_within(alvo, [DADOS_DIR / "tarefas"]) or not alvo.exists():
+                    return self._send_json({"erro": "Log não encontrado"}, 404)
+                return self._send_json({"id": tid, "conteudo": alvo.read_text(encoding="utf-8", errors="replace")})
+            if path == "/arquivo":
+                return self._serve_channel_file(qs.get("c", [""])[0])
+            return self._send_json({"erro": "Rota não encontrada"}, 404)
+        except Exception as exc:
+            return self._send_json({"erro": str(exc)}, 500)
+
+    def do_POST(self) -> None:  # noqa: N802
+        path = urllib.parse.urlparse(self.path).path
+        try:
+            body = self._read_json_body()
+            if path == "/api/tarefa":
+                casa = (body.get("casa") or "").strip()
+                papel = (body.get("papel") or "").strip()
+                instrucao = (body.get("instrucao") or "").strip()
+                if not papel:
+                    return self._send_json({"erro": "Papel obrigatório"}, 400)
+                t = operario.enfileirar_tarefa(casa, papel, instrucao, motor=body.get("motor"))
+                return self._send_json({"ok": True, "tarefa": t})
+
+            if path == "/api/lote":
+                casa = (body.get("casa") or "").strip()
+                papel = (body.get("papel") or "pauteiro").strip()
+                qtd = max(1, min(30, int(body.get("quantidade") or 1)))
+                tema_base = (body.get("instrucao") or "Produzir próximo vídeo da pauta").strip()
+                criadas = [operario.enfileirar_tarefa(casa, papel, f"[Lote {i}/{qtd}] {tema_base}")["id"] for i in range(1, qtd + 1)]
+                return self._send_json({"ok": True, "criadas": criadas})
+
+            if path == "/api/aprovar":
+                return self._send_json(_aprovar_tarefa(body))
+
+            if path == "/api/pauteiro/config":
+                slug = safe_slug(body.get("casa") or "")
+                refs = body.get("referencias")
+                if isinstance(refs, str):
+                    refs = [r.strip() for r in refs.splitlines() if r.strip()]
+                prompt_p = str(body.get("prompt_pauteiro") or "")
+
+                def _upd_p(data: dict[str, Any]) -> dict[str, Any]:
+                    for c in data.get("casas", []):
+                        if c.get("slug") == slug:
+                            c["prompt_pauteiro"] = prompt_p
+                            if refs is not None:
+                                c["referencias"] = refs
+                    return data
+
+                update_json(VILA_PATH, {"casas": []}, _upd_p)
+                tarefa_criada = None
+                if body.get("pesquisar"):
+                    tarefa_criada = operario.enfileirar_tarefa(slug, "pauteiro", f"Pesquisar 5 temas com base nas referências. {prompt_p}")
+                return self._send_json({"ok": True, "tarefa": tarefa_criada})
+
+            if path == "/api/pauteiro/aprovar_temas":
+                return self._send_json(_aprovar_temas_pauteiro(body))
+
+            if path == "/api/auditor/config":
+                slug = safe_slug(body.get("casa") or "")
+                regras = body.get("regras") or {}
+
+                def _upd_a(data: dict[str, Any]) -> dict[str, Any]:
+                    for c in data.get("casas", []):
+                        if c.get("slug") == slug:
+                            c["auditor_regras"] = regras
+                    return data
+
+                update_json(VILA_PATH, {"casas": []}, _upd_a)
+                return self._send_json({"ok": True})
+
+            if path == "/api/auditor/correcao":
+                slug = safe_slug(body.get("casa") or "")
+                destino = (body.get("papel_destino") or "editor").strip()
+                texto = (body.get("texto") or "").strip()
+                if not texto:
+                    return self._send_json({"erro": "Descreva a correção desejada."}, 400)
+                if body.get("salvar_regra", True) and slug:
+                    lic = MEMORIA_DIR / slug / "LICOES.txt"
+                    lic.parent.mkdir(parents=True, exist_ok=True)
+                    with lic.open("a", encoding="utf-8") as fh:
+                        fh.write(f"- [{today_str()} · Auditor -> {destino}] {texto}\n")
+                t = operario.enfileirar_tarefa(slug, destino, f"[Correção direta do Auditor] {texto}")
+                append_mensagem(f"Auditor encaminhou correção direta para {destino} em {slug}.", tipo="ajuste", casa=slug, papel=destino)
+                return self._send_json({"ok": True, "tarefa": t})
+
+            if path == "/api/narrador/config":
+                slug = safe_slug(body.get("casa") or "")
+                tts_motor = (body.get("tts_motor") or "edge-tts").strip()
+                tts_voz = (body.get("tts_voz") or "pt-BR-AntonioNeural").strip()
+
+                def _upd_n(data: dict[str, Any]) -> dict[str, Any]:
+                    for c in data.get("casas", []):
+                        if c.get("slug") == slug:
+                            c["tts_motor"] = tts_motor
+                            c["tts_voz"] = tts_voz
+                    return data
+
+                update_json(VILA_PATH, {"casas": []}, _upd_n)
+                return self._send_json({"ok": True})
+
+            if path == "/api/shorteiro":
+                slug = safe_slug(body.get("casa") or "")
+                qtd = max(1, min(30, int(body.get("quantidade") or 1)))
+                ref = (body.get("referencia") or "").strip()
+                instr = f"Criar {qtd} Shorts 9:16" + (f" modelando referência: {ref}" if ref else " a partir dos vídeos do canal.")
+                if body.get("agendar_consultorio"):
+                    return self._handle_consultorio({"acao": "adicionar", "casa": slug, "papel": "shorteiro", "instrucao": instr})
+                t = operario.enfileirar_tarefa(slug, "shorteiro", instr)
+                return self._send_json({"ok": True, "tarefa": t})
+
+            if path == "/api/organizador":
+                slug = safe_slug(body.get("casa") or "")
+                acoes = ", ".join(body.get("acoes") or ["agendar_privados", "otimizar_seo", "playlists"])
+                extra = (body.get("instrucao") or "").strip()
+                t = operario.enfileirar_tarefa(slug, "organizador", f"Ações solicitadas: {acoes}. {extra}".strip())
+                return self._send_json({"ok": True, "tarefa": t})
+
+            if path == "/api/consultorio":
+                return self._handle_consultorio(body)
+
+            if path == "/api/cerebro/mensagem":
+                slug = safe_slug(body.get("casa") or "")
+                msg = (body.get("mensagem") or "").strip()
+                if not slug or not msg:
+                    return self._send_json({"erro": "Escolha um canal e escreva sua mensagem."}, 400)
+                conv = _cerebro_responder(slug, body.get("conversa_id"), msg)
+                return self._send_json({"ok": True, "conversa": conv})
+
+            if path == "/api/cerebro/acao":
+                slug = safe_slug(body.get("casa") or "")
+                acao = (body.get("acao") or "").strip()
+                cid = (body.get("conversa_id") or "").strip()
+                data = read_json(CEREBRO_DIR / f"{slug}.json", {"conversas": []})
+                conv = next((c for c in data.get("conversas", []) if c["id"] == cid), None)
+                resumo = "\n".join(m["texto"][:200] for m in (conv or {}).get("mensagens", [])[-4:]) or "Diretrizes do Grande Cérebro."
+                if acao == "enviar_pauteiro":
+                    t = operario.enfileirar_tarefa(slug, "pauteiro", f"Aplicar ideias do Grande Cérebro:\n{resumo}")
+                    return self._send_json({"ok": True, "tarefa": t})
+                if acao == "pedir_shorts":
+                    t = operario.enfileirar_tarefa(slug, "shorteiro", f"Criar Shorts baseados no Grande Cérebro:\n{resumo}")
+                    return self._send_json({"ok": True, "tarefa": t})
+                if acao == "mandar_medico":
+                    return self._handle_consultorio({"acao": "adicionar", "casa": slug, "papel": "pauteiro", "instrucao": f"Fila do Grande Cérebro: {resumo[:180]}"})
+                if acao == "encerrar_guardar":
+                    lic = MEMORIA_DIR / slug / "LICOES.txt"
+                    lic.parent.mkdir(parents=True, exist_ok=True)
+                    with lic.open("a", encoding="utf-8") as fh:
+                        fh.write(f"- [{today_str()} · Grande Cérebro] Insights arquivados da conversa {cid}.\n")
+                    return self._send_json({"ok": True})
+                return self._send_json({"erro": "Ação desconhecida"}, 400)
+
+            if path == "/api/analista/rodar":
+                t = operario.enfileirar_tarefa("", "analista", "Avaliar entregas recentes e atualizar nota semanal S–E das casas.")
+                return self._send_json({"ok": True, "tarefa": t})
+
+            if path == "/api/recado":
+                casa = (body.get("casa") or "").strip()
+                texto = (body.get("texto") or "").strip()
+                if not texto:
+                    return self._send_json({"erro": "Escreva o recado."}, 400)
+                t = operario.enfileirar_tarefa(casa, "auditor", f"Recado para distribuir: {texto}")
+                return self._send_json({"ok": True, "tarefa": t})
+
+            if path == "/api/operario":
+                acao = (body.get("acao") or "ligar").lower()
+                if acao == "ligar":
+                    MANAGER.ligar()
+                elif acao == "desligar":
+                    MANAGER.desligar()
+                elif acao == "rodar_uma":
+                    res = MANAGER.rodar_ciclo()
+                    return self._send_json({"ok": True, "ligado": MANAGER.ativo, "resultados": res})
+                return self._send_json({"ok": True, "ligado": MANAGER.ativo})
+
+            if path == "/api/energia/calibrar":
+                motor = (body.get("motor") or "opencode").strip()
+                pct = float(body.get("pct") or 0.0)
+                en = energia.calibrar(motor, pct)
+                append_mensagem(f"Energia de {motor} calibrada para {pct:.1f}%.", tipo="energia")
+                return self._send_json({"ok": True, "energia": en})
+
+            if path == "/api/energia/regras":
+                def _upd_cfg(cfg: dict[str, Any]) -> dict[str, Any]:
+                    e = cfg.setdefault("energia", {})
+                    for k in ("teto_dia_pct", "reserva_pct"):
+                        if k in body:
+                            e[k] = float(body[k])
+                    for k in ("horario_inicio", "horario_fim"):
+                        if k in body:
+                            e[k] = str(body[k])
+                    m = cfg.setdefault("motores", {})
+                    if "modo_execucao" in body and body["modo_execucao"] in ("simulacao", "real"):
+                        m["modo_execucao"] = body["modo_execucao"]
+                    if "padrao" in body:
+                        m["padrao"] = str(body["padrao"])
+                    if "reserva" in body:
+                        m["reserva"] = str(body["reserva"])
+                    if "limite_rotacao_pct" in body:
+                        m["limite_rotacao_pct"] = float(body["limite_rotacao_pct"])
+                    return cfg
+
+                cfg = update_json(CONFIG_PATH, {}, _upd_cfg)
+                append_mensagem(f"Motores/energia atualizados ({cfg['motores']['modo_execucao']}).", tipo="energia")
+                return self._send_json({"ok": True, "config": cfg})
+
+            if path == "/api/config/tema":
+                def _upd_tema(cfg: dict[str, Any]) -> dict[str, Any]:
+                    for k in ("ciclo", "modo_gravacao", "aviso_sonoro"):
+                        if k in body:
+                            cfg[k] = body[k]
+                    return cfg
+
+                cfg = update_json(CONFIG_PATH, {}, _upd_tema)
+                return self._send_json({"ok": True, "config": cfg})
+
+            if path == "/api/casa":
+                return self._handle_casa(body)
+
+            if path == "/api/correio/postei":
+                caminho = (body.get("caminho") or "").strip()
+                alvo = (BASE_DIR / caminho).resolve()
+                if not is_within(alvo, [CORREIO_DIR]) or not alvo.exists():
+                    return self._send_json({"erro": "Pacote inválido"}, 400)
+                (alvo / ".postado").write_text(now_iso(), encoding="utf-8")
+                casa_slug = alvo.parent.name
+                hist = MEMORIA_DIR / casa_slug / "HISTORICO.txt"
+                if hist.parent.exists():
+                    with hist.open("a", encoding="utf-8") as fh:
+                        fh.write(f"{today_str()} | Carteiro | Vídeo {alvo.name} postado.\n")
+                append_mensagem(f"Vídeo {alvo.name} de {casa_slug} marcado como POSTADO!", tipo="feito", casa=casa_slug)
+                return self._send_json({"ok": True})
+
+            if path == "/api/correio/limpar":
+                casa_slug = safe_slug(body.get("casa") or "")
+                video = re.sub(r"[^a-zA-Z0-9_-]", "", body.get("video") or "")
+                simular = bool(body.get("simular", True))
+                canal_dir = CANAIS_DIR / casa_slug
+                alvos: list[Path] = []
+                if canal_dir.exists():
+                    for p in canal_dir.rglob("04-Material"):
+                        if p.is_dir() and (not video or p.parent.name == video):
+                            alvos.extend([f for f in p.iterdir()])
+                if simular:
+                    return self._send_json(
+                        {"ok": True, "simular": True, "arquivos": [str(a.relative_to(BASE_DIR)).replace("\\", "/") for a in alvos]}
+                    )
+                movidos = [lixeira.enviar_para_lixeira(a) for a in alvos]
+                append_mensagem(f"Limpeza segura em {casa_slug}: {len(movidos)} item(ns) para a Lixeira.", tipo="sistema", casa=casa_slug)
+                return self._send_json({"ok": True, "simular": False, "movidos": movidos})
+
+            return self._send_json({"erro": "Rota POST não encontrada"}, 404)
+        except ValueError as exc:
+            return self._send_json({"erro": str(exc)}, 400)
+        except Exception as exc:
+            return self._send_json({"erro": str(exc)}, 500)
+
+    def _handle_consultorio(self, body: dict[str, Any]) -> None:
+        acao = (body.get("acao") or "adicionar").lower()
+        if acao == "adicionar":
+            item = {
+                "id": f"AG-{int(time.time() * 1000)}",
+                "casa": (body.get("casa") or "").strip(),
+                "papel": (body.get("papel") or "pauteiro").strip(),
+                "instrucao": (body.get("instrucao") or "Produzir próximo vídeo da fila.").strip(),
+                "estado": "pendente",
+                "criada": now_iso(),
+            }
+            qtd = max(1, min(10, int(body.get("quantidade") or 1)))
+            criados = []
+
+            def _add(data: dict[str, Any]) -> dict[str, Any]:
+                ags = data.setdefault("agendamentos", [])
+                for i in range(qtd):
+                    cp = dict(item)
+                    cp["id"] = f"{item['id']}-{i+1}"
+                    ags.append(cp)
+                    criados.append(cp["id"])
+                return data
+
+            cons = update_json(CONSULTORIO_PATH, {"agendamentos": []}, _add)
+            append_mensagem(f"Consultório (SUS): {qtd} pedido(s) agendado(s) para {item['casa'] or 'próxima casa livre'}.", tipo="fila")
+            return self._send_json({"ok": True, "criados": criados, "consultorio": cons})
+
+        if acao == "remover":
+            aid = (body.get("id") or "").strip()
+
+            def _rem(data: dict[str, Any]) -> dict[str, Any]:
+                data["agendamentos"] = [a for a in data.get("agendamentos", []) if a.get("id") != aid]
+                return data
+
+            cons = update_json(CONSULTORIO_PATH, {"agendamentos": []}, _rem)
+            return self._send_json({"ok": True, "consultorio": cons})
+
+        if acao == "despachar":
+            operario._despachar_consultorio_se_livre()
+            return self._send_json({"ok": True})
+
+        return self._send_json({"erro": "Ação inválida no Consultório"}, 400)
+
+    def _handle_casa(self, body: dict[str, Any]) -> None:
+        acao = (body.get("acao") or "").lower()
+        if acao == "criar":
+            nova = _criar_casa(body)
+            return self._send_json({"ok": True, "casa": nova})
+
+        slug = safe_slug(body.get("slug") or "")
+        if not slug:
+            return self._send_json({"erro": "Slug do canal obrigatório"}, 400)
+
+        if acao in ("pausar", "retomar", "automatico"):
+            def _mut(data: dict[str, Any]) -> dict[str, Any]:
+                for c in data.get("casas", []):
+                    if c.get("slug") == slug:
+                        if acao == "pausar":
+                            c["pausado"] = True
+                        elif acao == "retomar":
+                            c["pausado"] = False
+                        elif acao == "automatico":
+                            c["automatico"] = bool(body.get("valor", not c.get("automatico")))
+                return data
+
+            update_json(VILA_PATH, {"casas": []}, _mut)
+            append_mensagem(f"Casa {slug}: ação '{acao}' aplicada.", tipo="sistema", casa=slug)
+            return self._send_json({"ok": True})
+
+        if acao == "atualizar_memoria":
+            arquivo = Path(body.get("arquivo") or "").name
+            if arquivo not in ("CANAL.txt", "PUBLICO.txt", "ESTILO.txt", "LICOES.txt", "PERFIL_CANAL.md", "PLANO_30_DIAS.md"):
+                return self._send_json({"erro": "Arquivo de memória não permitido"}, 400)
+            mem_path = MEMORIA_DIR / slug / arquivo
+            mem_path.parent.mkdir(parents=True, exist_ok=True)
+            mem_path.write_text(str(body.get("conteudo") or ""), encoding="utf-8")
+            return self._send_json({"ok": True})
+
+        if acao == "apagar":
+            confirm = (body.get("confirmacao") or "").strip()
+            vila = read_json(VILA_PATH, {"casas": []})
+            alvo_casa = next((c for c in vila.get("casas", []) if c.get("slug") == slug and not c.get("arquivado")), None)
+            if not alvo_casa:
+                return self._send_json({"erro": "Canal não encontrado"}, 404)
+            if confirm != alvo_casa["nome"] and confirm != slug:
+                return self._send_json({"erro": f"Digite exatamente '{alvo_casa['nome']}' para confirmar."}, 400)
+
+            res_trash = []
+            for p in (CANAIS_DIR / slug, MEMORIA_DIR / slug):
+                if p.exists():
+                    res_trash.append(lixeira.enviar_para_lixeira(p))
+
+            def _arch(data: dict[str, Any]) -> dict[str, Any]:
+                for c in data.get("casas", []):
+                    if c.get("slug") == slug:
+                        c["arquivado"] = True
+                        c["pausado"] = True
+                return data
+
+            update_json(VILA_PATH, {"casas": []}, _arch)
+            append_mensagem(f"Demolidor enviou {alvo_casa['nome']} para a Lixeira.", tipo="sistema", casa=slug)
+            return self._send_json({"ok": True, "lixeira": res_trash})
+
+        return self._send_json({"erro": f"Ação desconhecida: {acao}"}, 400)
+
+    def _serve_app_file(self, rel_name: str, ctype: str) -> None:
+        alvo = (APP_DIR / rel_name).resolve()
+        if not is_within(alvo, [APP_DIR]) or not alvo.exists():
+            return self._send_json({"erro": "Asset ausente"}, 404)
+        return self._send_bytes(alvo.read_bytes(), ctype)
+
+    def _serve_channel_file(self, rel_param: str) -> None:
+        clean = urllib.parse.unquote(rel_param).lstrip("/\\")
+        alvo = (BASE_DIR / clean).resolve()
+        if not is_within(alvo, [CANAIS_DIR, CORREIO_DIR, RELATORIOS_DIR]):
+            return self._send_json({"erro": "Acesso proibido fora das pastas permitidas"}, 403)
+        if not alvo.is_file():
+            return self._send_json({"erro": "Arquivo não encontrado"}, 404)
+
+        ctype, _ = mimetypes.guess_type(str(alvo))
+        ctype = ctype or "application/octet-stream"
+        size = alvo.stat().st_size
+        range_hdr = self.headers.get("Range")
+        if range_hdr and range_hdr.startswith("bytes="):
+            spec = range_hdr[6:].split(",")[0].strip()
+            start_s, end_s = (spec.split("-", 1) + [""])[:2]
+            start = int(start_s) if start_s else 0
+            end = int(end_s) if end_s else size - 1
+            end = min(end, size - 1)
+            if start > end or start >= size:
+                return self._send_bytes(b"", "text/plain", 416)
+            length = end - start + 1
+            with alvo.open("rb") as fh:
+                fh.seek(start)
+                chunk = fh.read(length)
+            return self._send_bytes(
+                chunk,
+                ctype,
+                status=HTTPStatus.PARTIAL_CONTENT,
+                extra={"Accept-Ranges": "bytes", "Content-Range": f"bytes {start}-{end}/{size}"},
+            )
+        return self._send_bytes(alvo.read_bytes(), ctype, extra={"Accept-Ranges": "bytes"})
+
+
+# Mantém alias para compatibilidade com scripts de teste
+MarineFordHandler = VilaHandler
+
+
+def main() -> None:
+    cfg = read_json(CONFIG_PATH, {})
+    parser = argparse.ArgumentParser(description="Servidor da Vila dos Canais")
+    parser.add_argument("--port", type=int, default=int(cfg.get("porta", 4790)), help="Porta local em 127.0.0.1")
+    parser.add_argument("--no-browser", action="store_true", help="Não abrir navegador automaticamente")
+    parser.add_argument("--check", action="store_true", help="Apenas valida estado e sai")
+    args = parser.parse_args()
+
+    if args.check:
+        print(json.dumps(montar_estado(), ensure_ascii=False, indent=2)[:1200])
+        return
+
+    server = ThreadingHTTPServer(("127.0.0.1", args.port), VilaHandler)
+    url = f"http://127.0.0.1:{args.port}"
+    print(f"Vila dos Canais ativa em {url} (Ctrl+C para encerrar)")
+    if not args.no_browser:
+        webbrowser.open(url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        MANAGER.desligar()
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

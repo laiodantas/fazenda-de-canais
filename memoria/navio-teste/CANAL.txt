@@ -1,0 +1,9 @@
+nome: Navio-Escola (Teste)
+slug: navio-teste
+link: 
+nicho: Curiosidades Históricas
+idioma: pt-BR
+pais: BR
+formato: Video longo (8-12 min)
+frequencia: 3 videos/semana
+pasta: canais/navio-teste

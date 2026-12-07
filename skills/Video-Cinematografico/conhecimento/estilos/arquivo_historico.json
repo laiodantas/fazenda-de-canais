@@ -1,0 +1,82 @@
+{
+  "nome": "arquivo_historico",
+  "tipo": "estilo_base_do_kit",
+  "descricao": "Arquivo histórico: fotos antigas, gravuras, mapas e documentos com Ken Burns lento, dissolves longos, grade antiga (sépia leve) com grão forte, tomadas longas, narração calma.",
+  "ritmo": {
+    "cortes_por_minuto": 11,
+    "tomada_s": {
+      "media": 5.2,
+      "mediana": 5.0,
+      "p10": 3.2,
+      "p90": 7.5
+    }
+  },
+  "transicoes": {
+    "corte": 0.6,
+    "dissolver": 0.32,
+    "mergulho_preto": 0.08
+  },
+  "transicao_gradual_dur_s": 1.1,
+  "movimento": {
+    "push_in": 0.35,
+    "pan_dir": 0.25,
+    "pan_esq": 0.2,
+    "pull_out": 0.2
+  },
+  "cor": {
+    "paleta": [
+      {
+        "hex": "#1B1712",
+        "pct": 0.35
+      },
+      {
+        "hex": "#4A3F31",
+        "pct": 0.3
+      },
+      {
+        "hex": "#A58E6A",
+        "pct": 0.2
+      },
+      {
+        "hex": "#E4D6B8",
+        "pct": 0.1
+      }
+    ]
+  },
+  "letterbox": null,
+  "sugestao_montagem": {
+    "tomada_alvo_s": 5.0,
+    "tomada_min_s": 3.2,
+    "tomada_max_s": 7.5,
+    "transicao_principal": "dissolver",
+    "proporcao_cortes_secos": 0.6,
+    "movimentos_preferidos": [
+      "push_in",
+      "pan_dir",
+      "pan_esq",
+      "pull_out"
+    ],
+    "grade": "antigo",
+    "letterbox": null,
+    "grao": 12,
+    "vinheta": 0.5,
+    "cortar_na_batida": false
+  },
+  "identidade_sugerida": {
+    "cor_destaque": "#B8925A",
+    "cor_texto": "#F1E8D6",
+    "cor_fundo": "#14110D",
+    "fonte_titulo": "serif",
+    "fonte_texto": "serif"
+  },
+  "musica": "piano/cordas solo, andamento lento, sem percussão forte",
+  "notas_da_ia": {
+    "transicoes": "",
+    "efeitos": "",
+    "tipografia_e_textos": "",
+    "motions": "",
+    "som": "",
+    "assinaturas": "",
+    "o_que_NAO_copiar": ""
+  }
+}

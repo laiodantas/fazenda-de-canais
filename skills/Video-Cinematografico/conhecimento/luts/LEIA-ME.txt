@@ -1,0 +1,2 @@
+Coloque aqui LUTs de cor (.cube) e use em decupagem.json > acabamento > lut, ex.: "conhecimento/luts/meu_look.cube".
+Use só LUTs grátis ou que você comprou com licença para seus vídeos.

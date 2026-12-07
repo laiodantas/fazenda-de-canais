@@ -1,0 +1,82 @@
+{
+  "nome": "misterio_cientifico",
+  "tipo": "estilo_base_do_kit",
+  "descricao": "Mistério científico/investigativo: ritmo mais rápido, cortes secos na batida, zooms lentos em documentos e mapas, grade fria dessaturada, sem letterbox, pulsos graves e silêncios antes das revelações.",
+  "ritmo": {
+    "cortes_por_minuto": 24,
+    "tomada_s": {
+      "media": 2.6,
+      "mediana": 2.4,
+      "p10": 1.3,
+      "p90": 4.2
+    }
+  },
+  "transicoes": {
+    "corte": 0.9,
+    "chicote_esq": 0.04,
+    "dissolver": 0.03,
+    "mergulho_preto": 0.03
+  },
+  "transicao_gradual_dur_s": 0.45,
+  "movimento": {
+    "push_in": 0.5,
+    "parado": 0.2,
+    "pan_dir": 0.15,
+    "pull_out": 0.15
+  },
+  "cor": {
+    "paleta": [
+      {
+        "hex": "#0A0F14",
+        "pct": 0.4
+      },
+      {
+        "hex": "#1F2A33",
+        "pct": 0.3
+      },
+      {
+        "hex": "#7FA3B5",
+        "pct": 0.1
+      },
+      {
+        "hex": "#D94F3D",
+        "pct": 0.05
+      }
+    ]
+  },
+  "letterbox": null,
+  "sugestao_montagem": {
+    "tomada_alvo_s": 2.4,
+    "tomada_min_s": 1.3,
+    "tomada_max_s": 4.2,
+    "transicao_principal": "chicote_esq",
+    "proporcao_cortes_secos": 0.9,
+    "movimentos_preferidos": [
+      "push_in",
+      "pan_dir",
+      "pull_out"
+    ],
+    "grade": "frio",
+    "letterbox": null,
+    "grao": 8,
+    "vinheta": 0.45,
+    "cortar_na_batida": true
+  },
+  "identidade_sugerida": {
+    "cor_destaque": "#D94F3D",
+    "cor_texto": "#EDEFF2",
+    "cor_fundo": "#0A0D10",
+    "fonte_titulo": "sans",
+    "fonte_texto": "sans"
+  },
+  "musica": "ambiente eletrônico escuro, pulsos, cordas graves; corta tudo 1 s antes da revelação",
+  "notas_da_ia": {
+    "transicoes": "",
+    "efeitos": "",
+    "tipografia_e_textos": "",
+    "motions": "",
+    "som": "",
+    "assinaturas": "",
+    "o_que_NAO_copiar": ""
+  }
+}

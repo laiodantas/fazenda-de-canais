@@ -1,0 +1,6 @@
+Coloque aqui fontes .ttf/.otf para os motions (títulos, datas, citações).
+Sugestões grátis (licença OFL, uso comercial liberado) em fonts.google.com:
+  serifadas cinematográficas: Cinzel, Cormorant Garamond, Playfair Display, EB Garamond
+  sem serifa: Inter, Montserrat, Oswald, Lato
+O kit escolhe sozinho pela família (serif/sans); para forçar uma, ponha o caminho do arquivo em
+projeto.json > identidade > fonte_titulo / fonte_texto.

@@ -1,0 +1,11 @@
+.env
+dados/
+canais/
+correio/
+relatorios/
+__pycache__/
+*.lock
+*.pyc
+*.pyo
+skills/Video-Cinematografico/config/.env
+skills/Video-Cinematografico/projetos/

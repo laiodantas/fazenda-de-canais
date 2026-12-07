@@ -1,0 +1,5 @@
+visual: Documentário cinematográfico com imagens históricas, zoom lento (push_in/pull_out) e grão sutil
+voz: pt-BR-AntonioNeural (edge-tts)
+legenda: Queimada suave na parte inferior, fonte sans limpa
+musica: Trilha atmosférica abaixo da voz (-14 LUFS final)
+capa: Fundo dramático sem texto + 2 a 4 palavras em alto contraste

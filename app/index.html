@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Vila dos Canais · MarineFord</title>
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <!-- Top Header Bar -->
+  <header id="hud-top">
+    <div class="hud-left">
+      <div class="brand-wrap">
+        <span class="brand-title">Vila dos Canais</span>
+        <span id="badge-mode" class="mode-badge mode-sim" title="Clique para alternar Simulação / Real">SIMULAÇÃO</span>
+      </div>
+      <div class="kpi-strip">
+        <span class="kpi-item"><strong id="kpi-casas">0</strong> casas</span>
+        <span class="kpi-item"><strong id="kpi-funcs">0</strong> funcionários</span>
+        <span class="kpi-item kpi-work"><strong id="kpi-trab">0</strong> trabalhando</span>
+        <span class="kpi-item kpi-wait"><strong id="kpi-ok">0</strong> esperando seu OK</span>
+        <span class="kpi-item kpi-energy"><strong id="kpi-energia">100%</strong> energia</span>
+      </div>
+    </div>
+
+    <div class="hud-right">
+      <button id="btn-caixa-aprov" class="hud-pill blue">
+        Caixa de aprovação <span id="badge-aprov" class="count-pill">0</span>
+      </button>
+      <button id="btn-censura" class="hud-pill purple">Censura: DESLIGADA</button>
+      <button id="btn-novo-canal" class="hud-pill dark">+ Canal</button>
+      <button id="btn-operario" class="hud-pill dark" title="Ligar/Desligar operário automático">Operário: OFF</button>
+      <button id="btn-ciclo-unico" class="hud-pill dark" title="Executar 1 rodada agora">▶ 1 Ciclo</button>
+      <button id="btn-luzes" class="hud-pill dark">Luzes</button>
+      <button id="btn-enquadrar" class="hud-pill dark">Enquadrar</button>
+      <button id="btn-config" class="hud-pill dark">Config.</button>
+    </div>
+  </header>
+
+  <!-- Main Workspace: Left Sidebar + Pan/Zoom Village + Right Drawer -->
+  <div id="workspace">
+    <!-- Left Sidebar -->
+    <aside id="sidebar">
+      <div class="sidebar-search">
+        <input id="sidebar-filter" type="text" placeholder="Buscar funcionário ou canal...">
+      </div>
+      <div id="sidebar-list" class="sidebar-list"></div>
+    </aside>
+
+    <!-- Interactive Pan & Zoom Village Map -->
+    <main id="village-viewport">
+      <div class="map-hint">
+        Arraste para mover · roda do mouse para zoom · clique numa casa, funcionário, lab ou na sala de energia
+      </div>
+
+      <svg id="village-svg" xmlns="http://www.w3.org/2000/svg" shape-rendering="geometricPrecision">
+        <defs>
+          <pattern id="grass-pattern" width="48" height="48" patternUnits="userSpaceOnUse">
+            <rect width="48" height="48" fill="#52a33d"/>
+            <rect x="6" y="8" width="4" height="4" fill="#63b84c"/>
+            <rect x="28" y="18" width="4" height="4" fill="#469132"/>
+            <rect x="16" y="34" width="4" height="4" fill="#63b84c"/>
+            <rect x="38" y="38" width="3" height="3" fill="#f472b6" opacity="0.7"/>
+          </pattern>
+          <pattern id="wood-floor" width="24" height="24" patternUnits="userSpaceOnUse">
+            <rect width="24" height="24" fill="#a87448"/>
+            <line x1="0" y1="0" x2="0" y2="24" stroke="#8c5c34" stroke-width="2"/>
+            <line x1="12" y1="0" x2="12" y2="24" stroke="#96643a" stroke-width="1"/>
+          </pattern>
+          <pattern id="cobble-floor" width="16" height="16" patternUnits="userSpaceOnUse">
+            <rect width="16" height="16" fill="#cbd5e1"/>
+            <rect x="1" y="1" width="6" height="6" rx="1" fill="#e2e8f0"/>
+            <rect x="9" y="9" width="6" height="6" rx="1" fill="#94a3b8"/>
+          </pattern>
+          <pattern id="dark-tile" width="16" height="16" patternUnits="userSpaceOnUse">
+            <rect width="16" height="16" fill="#1e293b"/>
+            <rect x="1" y="1" width="14" height="14" fill="#283548"/>
+          </pattern>
+        </defs>
+
+        <g id="world-transform">
+          <rect id="meadow-bg" x="-800" y="-600" width="4200" height="3600" fill="url(#grass-pattern)"/>
+          <g id="roads-layer"></g>
+          <g id="cars-layer"></g>
+          <g id="civic-layer"></g>
+          <g id="houses-layer"></g>
+          <g id="trees-layer"></g>
+        </g>
+      </svg>
+
+      <!-- Night Overlay Tint -->
+      <div id="night-overlay" class="hidden"></div>
+
+      <!-- Bottom-Left Collapsible Activity Drawer -->
+      <div id="activity-bar">
+        <div id="activity-header">
+          <span>Atividade</span>
+          <span id="activity-latest" class="activity-latest">Aguardando ordens...</span>
+          <button id="btn-toggle-activity" class="mini-btn">—</button>
+        </div>
+        <div id="activity-list" class="hidden"></div>
+      </div>
+    </main>
+
+    <!-- Right-Side Slide-Over Inspector Drawer -->
+    <aside id="inspector-drawer" class="hidden">
+      <div class="drawer-head">
+        <div>
+          <h2 id="drawer-title">Inspetor</h2>
+          <span id="drawer-sub" class="drawer-sub"></span>
+        </div>
+        <button id="drawer-close" class="mini-btn">✕</button>
+      </div>
+      <div id="drawer-body" class="drawer-body"></div>
+    </aside>
+  </div>
+
+  <!-- Full-Screen Grande Cérebro Overlay -->
+  <div id="brain-overlay" class="hidden">
+    <div class="brain-topbar">
+      <div class="brain-top-left">
+        <span class="brain-title">🧠 Grande Cérebro</span>
+        <select id="brain-casa-select"></select>
+        <select id="brain-hist-select">
+          <option value="">Conversas anteriores (0)</option>
+        </select>
+      </div>
+      <div class="brain-top-right">
+        <button id="brain-send-pauteiro" class="hud-pill dark">Enviar tudo ao Pauteiro</button>
+        <button id="brain-send-shorts" class="hud-pill dark">Pedir shorts ao Shorteiro</button>
+        <button id="brain-send-medico" class="hud-pill dark">Mandar pedidos ao Médico</button>
+        <button id="brain-save-close" class="hud-pill dark">Encerrar e guardar</button>
+        <button id="brain-minimize" class="hud-pill dark">Minimizar</button>
+        <button id="brain-close" class="hud-pill dark">Fechar</button>
+      </div>
+    </div>
+    <div id="brain-messages" class="brain-messages">
+      <div class="brain-notice">
+        Cada conversa usa só a memória do canal escolhido e é guardada só nele. Nada se mistura entre canais.
+      </div>
+    </div>
+    <div class="brain-inputbar">
+      <input id="brain-input" type="text" placeholder="Pergunte sobre concorrentes, ganchos, retenção, CTR ou novas ideias...">
+      <button id="brain-send" class="hud-pill blue">Enviar</button>
+    </div>
+  </div>
+
+  <!-- Centered Modal (only for + Canal / Config / Video TV Player) -->
+  <div id="center-modal" class="hidden">
+    <div class="center-modal-box">
+      <div class="drawer-head">
+        <div>
+          <h2 id="cmodal-title">Configuração</h2>
+          <span id="cmodal-sub" class="drawer-sub"></span>
+        </div>
+        <button id="cmodal-close" class="mini-btn">✕</button>
+      </div>
+      <div id="cmodal-body" class="drawer-body"></div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

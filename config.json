@@ -1,0 +1,82 @@
+{
+  "nome": "Vila dos Canais · MarineFord",
+  "tema": "vila_canais",
+  "ciclo": "dia",
+  "paleta": "escura",
+  "bonecos": "pixel_rpg",
+  "aviso_sonoro": true,
+  "modo_gravacao": false,
+  "porta": 4790,
+  "motores": {
+    "padrao": "opencode",
+    "reserva": "codex",
+    "modo_execucao": "simulacao",
+    "rotacao": [
+      "opencode",
+      "codex",
+      "claude"
+    ],
+    "limite_rotacao_pct": 95.0,
+    "disponiveis": {
+      "opencode": {
+        "ativo": true,
+        "modelo": "",
+        "sandbox": "auto"
+      },
+      "codex": {
+        "ativo": true,
+        "modelo": "",
+        "sandbox": "workspace-write"
+      },
+      "claude": {
+        "ativo": false,
+        "modelo": "",
+        "sandbox": "safe"
+      }
+    }
+  },
+  "audio": {
+    "motor": "edge-tts",
+    "vozes": {
+      "navio-teste": "pt-BR-AntonioNeural"
+    }
+  },
+  "imagem": {
+    "motor": "codex"
+  },
+  "video": {
+    "motor": "video-cinematografico",
+    "legenda": true,
+    "musica": "banco_livre"
+  },
+  "energia": {
+    "teto_dia_pct": 14.3,
+    "reserva_pct": 2.0,
+    "reset_dia": "domingo",
+    "reset_hora": "21:00",
+    "horario_inicio": "07:00",
+    "horario_fim": "23:30",
+    "estimativa_semana_usd": {
+      "opencode": 50.0,
+      "codex": 50.0,
+      "claude": 50.0
+    }
+  },
+  "aprovacoes": {
+    "tema": true,
+    "roteiro": true,
+    "vozes_novas": true,
+    "texto_capa": true,
+    "entrega": true
+  },
+  "vagas_operario": 3,
+  "midia": {
+    "ligado": true,
+    "fontes": [
+      "wikimedia",
+      "nasa",
+      "archive",
+      "openverse"
+    ]
+  }
+}

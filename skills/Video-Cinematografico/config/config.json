@@ -1,0 +1,9 @@
+{
+  "pasta_projetos": "",
+  "idioma_padrao": "pt-BR",
+  "provedor_voz": "edge",
+  "largura": 1920,
+  "altura": 1080,
+  "fps": 30,
+  "_ajuda": "pasta_projetos vazio = pasta 'projetos' dentro do kit. Ex.: \"D:/Videos/Projetos\" para salvar em outro disco."
+}

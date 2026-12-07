@@ -1,0 +1,3 @@
+Efeitos sonoros seus (.wav) que valem para todos os projetos. Use o nome sem extensão nos "efeitos" da decupagem.
+Ex.: conhecimento/sons/sino.wav  ->  {"som": "sino", "em": 0.2, "db": -12}
+Só arquivos com licença para uso comercial.

@@ -1,0 +1,84 @@
+{
+  "nome": "documentario_epico",
+  "tipo": "estilo_base_do_kit",
+  "descricao": "Documentário épico de história/ciência: tomadas médias, câmera sempre andando devagar, dissolves nas trocas de bloco, mergulho no preto entre capítulos, grade teal-orange, letterbox 2.39, trilha orquestral crescente.",
+  "ritmo": {
+    "cortes_por_minuto": 16,
+    "tomada_s": {
+      "media": 3.8,
+      "mediana": 3.6,
+      "p10": 2.2,
+      "p90": 6.0
+    }
+  },
+  "transicoes": {
+    "corte": 0.8,
+    "dissolver": 0.12,
+    "mergulho_preto": 0.05,
+    "flash_branco": 0.03
+  },
+  "transicao_gradual_dur_s": 0.8,
+  "movimento": {
+    "push_in": 0.4,
+    "pan_dir": 0.2,
+    "pan_esq": 0.15,
+    "pull_out": 0.15,
+    "parado": 0.1
+  },
+  "cor": {
+    "paleta": [
+      {
+        "hex": "#0E1A22",
+        "pct": 0.35
+      },
+      {
+        "hex": "#2C3E46",
+        "pct": 0.25
+      },
+      {
+        "hex": "#C98E4A",
+        "pct": 0.15
+      },
+      {
+        "hex": "#E8D2A6",
+        "pct": 0.1
+      }
+    ]
+  },
+  "letterbox": 2.39,
+  "sugestao_montagem": {
+    "tomada_alvo_s": 3.6,
+    "tomada_min_s": 2.2,
+    "tomada_max_s": 6.0,
+    "transicao_principal": "dissolver",
+    "proporcao_cortes_secos": 0.8,
+    "movimentos_preferidos": [
+      "push_in",
+      "pan_dir",
+      "pull_out",
+      "pan_esq"
+    ],
+    "grade": "cinematico",
+    "letterbox": 2.39,
+    "grao": 6,
+    "vinheta": 0.35,
+    "cortar_na_batida": false
+  },
+  "identidade_sugerida": {
+    "cor_destaque": "#C9A45C",
+    "cor_texto": "#F3EEE4",
+    "cor_fundo": "#0B0B0D",
+    "fonte_titulo": "serif",
+    "fonte_texto": "sans"
+  },
+  "musica": "orquestral/híbrida, começa contida e cresce nos capítulos; impacto grave nas viradas",
+  "notas_da_ia": {
+    "transicoes": "",
+    "efeitos": "",
+    "tipografia_e_textos": "",
+    "motions": "",
+    "som": "",
+    "assinaturas": "",
+    "o_que_NAO_copiar": ""
+  }
+}

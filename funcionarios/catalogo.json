@@ -1,0 +1,263 @@
+{
+  "ordem": [
+    "cacador",
+    "viabilidade",
+    "estrategista",
+    "pedreiro",
+    "pauteiro",
+    "roteirista",
+    "narrador",
+    "editor",
+    "designer",
+    "auditor",
+    "shorteiro",
+    "carteiro",
+    "analista",
+    "bibliotecario",
+    "demolidor",
+    "organizador"
+  ],
+  "fluxo_video": [
+    "pauteiro",
+    "roteirista",
+    "narrador",
+    "editor",
+    "designer",
+    "auditor",
+    "carteiro"
+  ],
+  "predios_vila": {
+    "laboratorio": ["cacador", "viabilidade"],
+    "servidor": ["bibliotecario"],
+    "energia": [],
+    "correio": ["carteiro"],
+    "praca": ["pedreiro", "analista", "demolidor", "shorteiro"],
+    "consultorio": [],
+    "organizador": ["organizador"],
+    "casa": ["designer", "pauteiro", "roteirista", "narrador", "editor", "auditor"]
+  },
+  "modelos": {
+    "opencode": {
+      "producao": "",
+      "leve": ""
+    },
+    "codex": {
+      "producao": "",
+      "leve": ""
+    },
+    "claude": {
+      "producao": "sonnet",
+      "leve": "haiku"
+    }
+  },
+  "funcionarios": {
+    "cacador": {
+      "nome": "Caçador de Nichos",
+      "emoji": "🔭",
+      "cor": "#38bdf8",
+      "predio": "laboratorio",
+      "motor": "opencode",
+      "reserva_motor": "codex",
+      "modelo": "producao",
+      "max_usd": 3.0,
+      "reserva": true,
+      "descricao": "Procura nichos e canais que estão crescendo.",
+      "ferramentas": ["Read", "Write", "Edit", "Grep", "Glob", "Bash", "WebSearch", "WebFetch"]
+    },
+    "viabilidade": {
+      "nome": "Analista de Viabilidade",
+      "emoji": "📐",
+      "cor": "#22c55e",
+      "predio": "laboratorio",
+      "motor": "opencode",
+      "reserva_motor": "codex",
+      "modelo": "producao",
+      "max_usd": 2.5,
+      "reserva": true,
+      "descricao": "Diz se vale abrir uma casa para uma oportunidade.",
+      "ferramentas": ["Read", "Write", "Edit", "Grep", "Glob", "Bash", "WebSearch", "WebFetch"]
+    },
+    "estrategista": {
+      "nome": "Grande Cérebro",
+      "emoji": "🧠",
+      "cor": "#ec4899",
+      "predio": "laboratorio",
+      "motor": "opencode",
+      "reserva_motor": "codex",
+      "modelo": "producao",
+      "max_usd": 3.0,
+      "reserva": true,
+      "descricao": "Analisa métricas do canal, concorrentes e envia melhorias ao Pauteiro.",
+      "ferramentas": ["Read", "Write", "Edit", "Grep", "Glob", "Bash", "WebSearch", "WebFetch"]
+    },
+    "pedreiro": {
+      "nome": "Pedreiro",
+      "emoji": "🧱",
+      "cor": "#facc15",
+      "predio": "praca",
+      "motor": "opencode",
+      "reserva_motor": "codex",
+      "modelo": "producao",
+      "max_usd": 3.0,
+      "reserva": true,
+      "descricao": "Constrói ou reforma uma casa (canal) e a memória dela.",
+      "ferramentas": ["Read", "Write", "Edit", "Grep", "Glob", "Bash", "WebSearch", "WebFetch"]
+    },
+    "pauteiro": {
+      "nome": "Pauteiro",
+      "emoji": "🗂️",
+      "cor": "#eab308",
+      "predio": "casa",
+      "motor": "opencode",
+      "reserva_motor": "codex",
+      "modelo": "producao",
+      "max_usd": 2.0,
+      "reserva": true,
+      "descricao": "Estuda canais de referência e sugere pautas e títulos.",
+      "ferramentas": ["Read", "Write", "Edit", "Grep", "Glob", "Bash", "WebSearch", "WebFetch"]
+    },
+    "roteirista": {
+      "nome": "Roteirista",
+      "emoji": "✍️",
+      "cor": "#a855f7",
+      "predio": "casa",
+      "motor": "opencode",
+      "reserva_motor": "codex",
+      "modelo": "producao",
+      "max_usd": 5.0,
+      "reserva": true,
+      "descricao": "Pesquisa com fontes e escreve o roteiro.",
+      "ferramentas": ["Read", "Write", "Edit", "Grep", "Glob", "Bash", "WebSearch", "WebFetch"]
+    },
+    "narrador": {
+      "nome": "Narrador",
+      "emoji": "🎙️",
+      "cor": "#f97316",
+      "predio": "casa",
+      "motor": "opencode",
+      "reserva_motor": "codex",
+      "modelo": "producao",
+      "max_usd": 3.0,
+      "reserva": true,
+      "descricao": "Narração (Edge TTS / Chatterbox / DarkPlanner / ElevenLabs), limpeza e SRT.",
+      "ferramentas": ["Read", "Write", "Edit", "Grep", "Glob", "Bash"]
+    },
+    "editor": {
+      "nome": "Editor",
+      "emoji": "🎬",
+      "cor": "#14b8a6",
+      "predio": "casa",
+      "motor": "codex",
+      "reserva_motor": "opencode",
+      "modelo": "producao",
+      "max_usd": 8.0,
+      "reserva": true,
+      "descricao": "Mídia, decupagem, montagem via Video-Cinematografico, som e conferência.",
+      "ferramentas": ["Read", "Write", "Edit", "Grep", "Glob", "Bash", "WebSearch", "WebFetch"]
+    },
+    "designer": {
+      "nome": "Designer",
+      "emoji": "🎨",
+      "cor": "#f472b6",
+      "predio": "casa",
+      "motor": "codex",
+      "reserva_motor": "opencode",
+      "modelo": "producao",
+      "max_usd": 3.0,
+      "reserva": true,
+      "descricao": "Texto da capa (aprovação) e arte da capa com Codex + Pillow.",
+      "ferramentas": ["Read", "Write", "Edit", "Grep", "Glob", "Bash"]
+    },
+    "auditor": {
+      "nome": "Auditor",
+      "emoji": "🔎",
+      "cor": "#ef4444",
+      "predio": "casa",
+      "motor": "opencode",
+      "reserva_motor": "codex",
+      "modelo": "producao",
+      "max_usd": 3.0,
+      "reserva": true,
+      "descricao": "Confere tempo, gancho, referências, voz e envia correções diretas ao responsável.",
+      "ferramentas": ["Read", "Write", "Edit", "Grep", "Glob", "Bash"]
+    },
+    "shorteiro": {
+      "nome": "Shorteiro",
+      "emoji": "✂️",
+      "cor": "#fb923c",
+      "predio": "praca",
+      "motor": "codex",
+      "reserva_motor": "opencode",
+      "modelo": "leve",
+      "max_usd": 2.0,
+      "reserva": true,
+      "descricao": "Cria de 1 a 30 Shorts adaptados de referências ou do vídeo longo.",
+      "ferramentas": ["Read", "Write", "Edit", "Grep", "Glob", "Bash"]
+    },
+    "carteiro": {
+      "nome": "Carteiro",
+      "emoji": "📮",
+      "cor": "#3b82f6",
+      "predio": "correio",
+      "motor": "opencode",
+      "reserva_motor": "codex",
+      "modelo": "leve",
+      "max_usd": 1.0,
+      "reserva": true,
+      "descricao": "Entrega o pacote final pronto para postar no Correio.",
+      "ferramentas": ["Read", "Write", "Edit", "Grep", "Glob", "Bash"]
+    },
+    "analista": {
+      "nome": "Analista de Desempenho",
+      "emoji": "📊",
+      "cor": "#94a3b8",
+      "predio": "praca",
+      "motor": "opencode",
+      "reserva_motor": "codex",
+      "modelo": "producao",
+      "max_usd": 2.5,
+      "reserva": true,
+      "descricao": "Dá nota semanal (S, A, B, C, D, E) para cada casa.",
+      "ferramentas": ["Read", "Write", "Edit", "Grep", "Glob", "Bash", "WebSearch", "WebFetch"]
+    },
+    "bibliotecario": {
+      "nome": "Bibliotecário",
+      "emoji": "📚",
+      "cor": "#6366f1",
+      "predio": "servidor",
+      "motor": "opencode",
+      "reserva_motor": "codex",
+      "modelo": "leve",
+      "max_usd": 1.0,
+      "reserva": true,
+      "descricao": "Organiza a memória do servidor e exporta histórico.",
+      "ferramentas": ["Read", "Write", "Edit", "Grep", "Glob"]
+    },
+    "demolidor": {
+      "nome": "Demolidor",
+      "emoji": "🏚️",
+      "cor": "#dc2626",
+      "predio": "praca",
+      "motor": "opencode",
+      "reserva_motor": "codex",
+      "modelo": "leve",
+      "max_usd": 1.5,
+      "reserva": true,
+      "descricao": "Arquiva um canal parado com autópsia e envia para a Lixeira.",
+      "ferramentas": ["Read", "Write", "Edit", "Grep", "Glob", "Bash"]
+    },
+    "organizador": {
+      "nome": "Organizador",
+      "emoji": "📅",
+      "cor": "#14b8a6",
+      "predio": "organizador",
+      "motor": "opencode",
+      "reserva_motor": "codex",
+      "modelo": "leve",
+      "max_usd": 2.0,
+      "reserva": true,
+      "descricao": "Agenda uploads, otimiza SEO/tags, organiza playlists, comunidade e comentários fixados.",
+      "ferramentas": ["Read", "Write", "Edit", "Grep", "Glob", "Bash"]
+    }
+  }
+}
