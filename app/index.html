@@ -29,7 +29,7 @@
       </button>
       <button id="btn-censura" class="hud-pill purple">Censura: DESLIGADA</button>
       <button id="btn-novo-canal" class="hud-pill dark">+ Canal</button>
-      <button id="btn-operario" class="hud-pill dark" title="Ligar/Desligar operário automático">Operário: OFF</button>
+      <button id="btn-operario" class="hud-pill dark" title="Ligar/Desligar Shanks - Operador automático">Shanks - Operador: OFF</button>
       <button id="btn-ciclo-unico" class="hud-pill dark" title="Executar 1 rodada agora">▶ 1 Ciclo</button>
       <button id="btn-luzes" class="hud-pill dark">🌙 Noite</button>
       <button id="btn-enquadrar" class="hud-pill dark">Enquadrar</button>
@@ -85,6 +85,19 @@
           <pattern id="dark-tile" width="16" height="16" patternUnits="userSpaceOnUse">
             <rect width="16" height="16" fill="#1e293b"/>
             <rect x="1" y="1" width="14" height="14" fill="#283548"/>
+          </pattern>
+          <pattern id="dirt-road" width="32" height="32" patternUnits="userSpaceOnUse">
+            <rect width="32" height="32" fill="#c89a60"/>
+            <rect x="4" y="6" width="4" height="3" fill="#b48349"/>
+            <rect x="18" y="14" width="5" height="3" fill="#d8ae76"/>
+            <rect x="10" y="24" width="3" height="3" fill="#9f703b"/>
+            <rect x="25" y="26" width="4" height="2" fill="#b48349"/>
+          </pattern>
+          <pattern id="farm-water" width="32" height="24" patternUnits="userSpaceOnUse">
+            <rect width="32" height="24" fill="#2b95d6"/>
+            <rect x="4" y="5" width="10" height="2" fill="#67c7f5" opacity=".75"/>
+            <rect x="18" y="15" width="10" height="2" fill="#67c7f5" opacity=".65"/>
+            <rect x="10" y="19" width="6" height="2" fill="#1b78b3" opacity=".55"/>
           </pattern>
         </defs>
 
@@ -145,7 +158,7 @@
   <div id="brain-overlay" class="hidden" role="dialog" aria-modal="true" aria-label="Grande Cérebro">
     <div class="brain-topbar">
       <div class="brain-top-left">
-        <span class="brain-title">🧠 Grande Cérebro</span>
+        <span class="brain-title">🧠 Vegapunk - Grande Cérebro</span>
         <select id="brain-casa-select"></select>
         <select id="brain-hist-select">
           <option value="">Conversas anteriores (0)</option>

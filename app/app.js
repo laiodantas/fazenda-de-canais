@@ -5,13 +5,40 @@ const HOUSE_GAP = 24;
 const ROW_START_Y = 348;
 const ROW_STEP_Y = 392;
 
+const ONE_PIECE_ROSTER = {
+  operador:      { char: "Shanks",   funcao: "Operador",      cor: "#dc2626", pill: "#991b1b", skin: "#f6c9a0", hair: "#dc2626", shirt: "#f8fafc", coat: "#111827", pants: "#334155", style: "shanks" },
+  pauteiro:      { char: "Luffy",    funcao: "Pauteiro",      cor: "#ef4444", pill: "#b91c1c", skin: "#f6c9a0", hair: "#111827", shirt: "#dc2626", coat: "#dc2626", pants: "#2563eb", style: "luffy" },
+  roteirista:    { char: "Robin",    funcao: "Roteirista",    cor: "#a855f7", pill: "#6d28d9", skin: "#f8d3b4", hair: "#1e1b4b", shirt: "#7c3aed", coat: "#5b21b6", pants: "#312e81", style: "robin" },
+  narrador:      { char: "Brook",    funcao: "Narrador",      cor: "#fb923c", pill: "#1e293b", skin: "#f8fafc", hair: "#0f172a", shirt: "#1e293b", coat: "#0f172a", pants: "#0f172a", style: "brook" },
+  designer:      { char: "Usopp",    funcao: "Designer",      cor: "#eab308", pill: "#a16207", skin: "#e7b285", hair: "#18181b", shirt: "#ca8a04", coat: "#854d0e", pants: "#713f12", style: "usopp" },
+  editor:        { char: "Franky",   funcao: "Editor",        cor: "#38bdf8", pill: "#0284c7", skin: "#f3c59b", hair: "#38bdf8", shirt: "#ef4444", coat: "#0ea5e9", pants: "#1e293b", style: "franky" },
+  auditor:       { char: "Zoro",     funcao: "Auditor",       cor: "#22c55e", pill: "#15803d", skin: "#f3c59b", hair: "#22c55e", shirt: "#15803d", coat: "#14532d", pants: "#111827", style: "zoro" },
+  cacador:       { char: "Nami",     funcao: "Caçadora",      cor: "#f97316", pill: "#c2410c", skin: "#f8d3b4", hair: "#f97316", shirt: "#38bdf8", coat: "#0284c7", pants: "#1d4ed8", style: "nami" },
+  viabilidade:   { char: "Law",      funcao: "Viabilidade",   cor: "#facc15", pill: "#334155", skin: "#f3c59b", hair: "#111827", shirt: "#facc15", coat: "#111827", pants: "#1e3a8a", style: "law" },
+  cerebro:       { char: "Vegapunk", funcao: "Cérebro",       cor: "#ec4899", pill: "#be185d", skin: "#f6c9a0", hair: "#e2e8f0", shirt: "#f8fafc", coat: "#cbd5e1", pants: "#475569", style: "vegapunk" },
+  estrategista:  { char: "Vegapunk", funcao: "Cérebro",       cor: "#ec4899", pill: "#be185d", skin: "#f6c9a0", hair: "#e2e8f0", shirt: "#f8fafc", coat: "#cbd5e1", pants: "#475569", style: "vegapunk" },
+  bibliotecario: { char: "Rayleigh", funcao: "Bibliotecário", cor: "#818cf8", pill: "#4338ca", skin: "#f3c59b", hair: "#e2e8f0", shirt: "#e2e8f0", coat: "#6366f1", pants: "#334155", style: "rayleigh" },
+  carteiro:      { char: "Sanji",    funcao: "Carteiro",      cor: "#3b82f6", pill: "#1d4ed8", skin: "#f8d3b4", hair: "#facc15", shirt: "#0f172a", coat: "#0f172a", pants: "#020617", style: "sanji" },
+  pedreiro:      { char: "Jinbe",    funcao: "Pedreiro",      cor: "#f59e0b", pill: "#b45309", skin: "#60a5fa", hair: "#0f172a", shirt: "#f59e0b", coat: "#ea580c", pants: "#1e3a8a", style: "jinbe" },
+  analista:      { char: "Mihawk",   funcao: "Analista",      cor: "#94a3b8", pill: "#7f1d1d", skin: "#f6c9a0", hair: "#111827", shirt: "#7f1d1d", coat: "#18181b", pants: "#111827", style: "mihawk" },
+  demolidor:     { char: "Garp",     funcao: "Demolidor",     cor: "#ef4444", pill: "#991b1b", skin: "#e7b285", hair: "#cbd5e1", shirt: "#f8fafc", coat: "#e2e8f0", pants: "#334155", style: "garp" },
+  shorteiro:     { char: "Ace",      funcao: "Shorteiro",     cor: "#fb923c", pill: "#c2410c", skin: "#f3c59b", hair: "#111827", shirt: "#f3c59b", coat: "#ea580c", pants: "#111827", style: "ace" },
+  medico:        { char: "Chopper",  funcao: "Médico",        cor: "#f472b6", pill: "#be123c", skin: "#d99b66", hair: "#92400e", shirt: "#f43f5e", coat: "#be123c", pants: "#78350f", style: "chopper" },
+  organizador:   { char: "Sabo",     funcao: "Organizador",   cor: "#14b8a6", pill: "#0f766e", skin: "#f8d3b4", hair: "#fde047", shirt: "#1d4ed8", coat: "#1e3a8a", pants: "#0f172a", style: "sabo" },
+};
+
+function getCharMeta(role) {
+  const c = ONE_PIECE_ROSTER[role] || ONE_PIECE_ROSTER.pauteiro;
+  return { ...c, nome: `${c.char} - ${c.funcao}` };
+}
+
 const ROLE_META = {
-  designer: { nome: "Designer", cor: "#f472b6", pill: "#db2777" },
-  pauteiro: { nome: "Pauteiro", cor: "#fbbf24", pill: "#d97706" },
-  roteirista: { nome: "Roteirista", cor: "#c084fc", pill: "#7c3aed" },
-  narrador: { nome: "Narrador", cor: "#fb923c", pill: "#ea580c" },
-  editor: { nome: "Editor", cor: "#2dd4bf", pill: "#0d9488" },
-  auditor: { nome: "Auditor", cor: "#f87171", pill: "#dc2626" },
+  designer: getCharMeta("designer"),
+  pauteiro: getCharMeta("pauteiro"),
+  roteirista: getCharMeta("roteirista"),
+  narrador: getCharMeta("narrador"),
+  editor: getCharMeta("editor"),
+  auditor: getCharMeta("auditor"),
 };
 
 const ZOOM_STEPS = [0.4, 0.5, 0.6, 0.75, 1, 1.25, 1.5, 2];
@@ -302,80 +329,137 @@ function focusWorldPoint(wx, wy) {
   applyCamera();
 }
 
-/* ==================== Pixel Sprite Helpers ==================== */
-function svgRoleAccessory(role) {
-  switch (role) {
-    case "narrador":
-      return `<path d="M -6 -25 Q 0 -31 6 -25" fill="none" stroke="#0f172a" stroke-width="1.6"/>
-        <rect x="-8" y="-24" width="2" height="5" rx="1" fill="#0f172a"/>
-        <rect x="6" y="-24" width="2" height="5" rx="1" fill="#0f172a"/>
-        <path d="M 6 -19 q 4 0 4 3" fill="none" stroke="#0f172a" stroke-width="1.2"/>
-        <circle cx="10" cy="-15.5" r="1.6" fill="#ef4444"/>`;
-    case "auditor":
-    case "analista":
-      return `<rect x="-5" y="-24" width="4" height="3.4" fill="none" stroke="#0f172a" stroke-width="1"/>
-        <rect x="1" y="-24" width="4" height="3.4" fill="none" stroke="#0f172a" stroke-width="1"/>
-        <rect x="-1" y="-23" width="2" height="1" fill="#0f172a"/>
-        <rect x="5" y="-11" width="5" height="1.5" fill="#78350f"/>`;
-    case "designer":
-      return `<path d="M -7 -27 Q 0 -32 7 -27 L 6 -25 L -6 -25 Z" fill="#f472b6" stroke="#9d174d" stroke-width=".8"/>
-        <rect x="7" y="-24" width="1.5" height="6" fill="#fbbf24" transform="rotate(18 7 -24)"/>`;
-    case "pauteiro":
-      return `<rect x="-11" y="-15" width="6" height="8" rx="1" fill="#f5deb3" stroke="#78350f" stroke-width=".8"/>
-        <rect x="-10" y="-13" width="4" height="1" fill="#78350f"/>
-        <rect x="-10" y="-11" width="4" height="1" fill="#78350f"/>
-        <rect x="-10" y="-9" width="3" height="1" fill="#78350f"/>`;
-    case "roteirista":
-      return `<rect x="5" y="-15" width="6" height="5" rx=".5" fill="#f8fafc" stroke="#334155" stroke-width=".8"/>
-        <rect x="6" y="-14" width="4" height="1" fill="#94a3b8"/>
-        <path d="M 9 -17 l 3 -4" stroke="#f59e0b" stroke-width="1.2"/>
-        <path d="M 12 -21 l 1.6 1.6 l -2 1" fill="#fbbf24"/>`;
-    case "editor":
-      return `<rect x="-8" y="-25" width="3" height="7" rx="1" fill="#0f172a"/>
-        <rect x="5" y="-25" width="3" height="7" rx="1" fill="#0f172a"/>
-        <path d="M -6 -25 Q 0 -30 6 -25" fill="none" stroke="#0f172a" stroke-width="1.6"/>
-        <rect x="-10" y="-12" width="7" height="5" fill="#0f172a" stroke="#e2e8f0" stroke-width=".7"/>
-        <rect x="-9" y="-11" width="5" height="1" fill="#e2e8f0"/>`;
-    case "cacador":
-      return `<rect x="-9" y="-27" width="18" height="2.4" rx="1" fill="#a16207" stroke="#713f12" stroke-width=".6"/>
-        <rect x="-5" y="-30" width="10" height="4" rx="1" fill="#ca8a04"/>
-        <rect x="-5" y="-23" width="4" height="2" fill="#0f172a"/>
-        <rect x="1" y="-23" width="4" height="2" fill="#0f172a"/>`;
-    case "viabilidade":
-      return `<rect x="5" y="-15" width="7" height="9" rx="1" fill="#e2e8f0" stroke="#334155" stroke-width=".8"/>
-        <rect x="6" y="-14" width="5" height="2" fill="#0f172a"/>
-        <rect x="6" y="-10" width="1.5" height="1.5" fill="#334155"/>
-        <rect x="9" y="-10" width="1.5" height="1.5" fill="#334155"/>
-        <rect x="6" y="-7" width="1.5" height="1.5" fill="#16a34a"/>
-        <rect x="9" y="-7" width="1.5" height="1.5" fill="#334155"/>`;
-    case "carteiro":
-      return `<rect x="-7" y="-27" width="14" height="2.6" rx="1" fill="#1d4ed8"/>
-        <rect x="-5" y="-29.5" width="10" height="2.6" fill="#1d4ed8"/>
-        <path d="M -6 -15 L 5 -8" stroke="#78350f" stroke-width="1.4"/>
-        <rect x="4" y="-9" width="7" height="7" rx="1" fill="#92400e" stroke="#451a03" stroke-width=".8"/>`;
-    case "pedreiro":
-      return `<path d="M -7 -26 Q 0 -33 7 -26 Z" fill="#facc15" stroke="#a16207" stroke-width=".8"/>
-        <rect x="-8" y="-26" width="16" height="2.2" rx="1" fill="#facc15" stroke="#a16207" stroke-width=".8"/>`;
-    case "demolidor":
-      return `<path d="M -7 -26 Q 0 -33 7 -26 Z" fill="#ef4444" stroke="#991b1b" stroke-width=".8"/>
-        <rect x="-8" y="-26" width="16" height="2.2" rx="1" fill="#ef4444" stroke="#991b1b" stroke-width=".8"/>
-        <rect x="6" y="-13" width="1.6" height="8" fill="#78350f"/>
-        <rect x="5" y="-15" width="4" height="3" rx=".5" fill="#94a3b8" stroke="#475569" stroke-width=".5"/>`;
-    case "shorteiro":
-      return `<rect x="6" y="-15" width="4" height="7" rx=".8" fill="#0f172a" stroke="#e2e8f0" stroke-width=".5"/>
-        <rect x="7" y="-14" width="2" height="4" fill="#38bdf8"/>`;
-    case "organizador":
-      return `<rect x="-11" y="-15" width="6" height="8" rx=".5" fill="#14b8a6" stroke="#0f766e" stroke-width=".8"/>
-        <rect x="-10" y="-13" width="4" height="1" fill="#ffffff"/>
-        <rect x="-10" y="-11" width="4" height="1" fill="#ffffff"/>
-        <rect x="-10" y="-9" width="3" height="1" fill="#ffffff"/>`;
-    case "medico":
-      return `<rect x="-6" y="-17" width="12" height="10" rx="1" fill="#f8fafc" stroke="#94a3b8" stroke-width=".6"/>
-        <rect x="-1" y="-15" width="2" height="6" fill="#dc2626"/>
-        <rect x="-3" y="-13" width="6" height="2" fill="#dc2626"/>
-        <path d="M -5 -17 q 0 5 5 5 q 5 0 5 -5" fill="none" stroke="#334155" stroke-width=".8"/>`;
+/* ==================== One Piece Pixel Sprite Helpers ==================== */
+function svgOnePieceFeatures(style, hair) {
+  switch (style) {
+    case "shanks":
+      return `
+        <rect x="-6" y="-29" width="12" height="5" fill="#dc2626"/>
+        <rect x="-6" y="-25" width="3" height="5" fill="#dc2626"/>
+        <rect x="3" y="-25" width="3" height="4" fill="#dc2626"/>
+        <rect x="1" y="-24" width="1" height="4" fill="#991b1b"/>
+        <rect x="3" y="-24" width="1" height="4" fill="#991b1b"/>
+        <rect x="-7" y="-17" width="3" height="10" fill="#111827"/>
+        <rect x="4" y="-17" width="3" height="10" fill="#111827"/>`;
+    case "luffy":
+      return `
+        <rect x="-9" y="-27" width="18" height="3" fill="#facc15" stroke="#a16207" stroke-width=".6"/>
+        <rect x="-6" y="-31" width="12" height="4.5" fill="#facc15" stroke="#a16207" stroke-width=".6"/>
+        <rect x="-6" y="-28" width="12" height="1.8" fill="#dc2626"/>
+        <rect x="1" y="-21" width="3" height="1" fill="#7c2d12"/>`;
+    case "zoro":
+      return `
+        <rect x="-6" y="-29" width="12" height="5" fill="#22c55e"/>
+        <rect x="-5" y="-31" width="3" height="2" fill="#22c55e"/>
+        <rect x="0" y="-31" width="4" height="2" fill="#22c55e"/>
+        <rect x="5" y="-13" width="5" height="1.6" fill="#facc15"/>
+        <rect x="5" y="-11" width="5" height="1.6" fill="#e2e8f0"/>
+        <rect x="6" y="-9.5" width="3" height="6" fill="#14532d"/>`;
+    case "robin":
+      return `
+        <rect x="-6" y="-29" width="12" height="5" fill="#1e1b4b"/>
+        <rect x="-7" y="-25" width="3" height="11" fill="#1e1b4b"/>
+        <rect x="4" y="-25" width="3" height="11" fill="#1e1b4b"/>
+        <rect x="-5" y="-28" width="10" height="2" fill="#38bdf8" opacity=".85"/>`;
+    case "brook":
+      return `
+        <rect x="-8" y="-33" width="16" height="9" rx="4" fill="#0f172a"/>
+        <rect x="-5" y="-35" width="10" height="3" fill="#334155"/>
+        <rect x="-3" y="-19.5" width="6" height="2" fill="#0f172a"/>
+        <rect x="-2" y="-19.5" width="1" height="2" fill="#f8fafc"/>
+        <rect x="1" y="-19.5" width="1" height="2" fill="#f8fafc"/>
+        <rect x="-2" y="-16" width="4" height="2.5" fill="#ef4444"/>`;
+    case "usopp":
+      return `
+        <rect x="-7" y="-30" width="14" height="6" fill="#18181b"/>
+        <rect x="-6" y="-27" width="12" height="3" fill="#78350f"/>
+        <rect x="-4.5" y="-26.5" width="3.5" height="2.2" fill="#38bdf8"/>
+        <rect x="1" y="-26.5" width="3.5" height="2.2" fill="#38bdf8"/>
+        <rect x="-1" y="-21.5" width="5" height="1.6" fill="#e7b285" stroke="#9a5b3b" stroke-width=".5"/>`;
+    case "franky":
+      return `
+        <rect x="-5" y="-33" width="10" height="7" fill="#38bdf8"/>
+        <rect x="-3" y="-34" width="6" height="2" fill="#7dd3fc"/>
+        <rect x="-5.5" y="-24" width="11" height="2.8" fill="#0f172a"/>
+        <rect x="-2" y="-15" width="4" height="2" fill="#facc15"/>`;
+    case "chopper":
+      return `
+        <rect x="-8" y="-32" width="16" height="7" rx="1" fill="#f472b6" stroke="#9d174d" stroke-width=".6"/>
+        <rect x="-9" y="-26" width="18" height="2.2" fill="#f472b6"/>
+        <rect x="-1" y="-31" width="2" height="5" fill="#ffffff"/>
+        <rect x="-2.5" y="-29.5" width="5" height="2" fill="#ffffff"/>
+        <rect x="-10" y="-31" width="2" height="5" fill="#78350f"/>
+        <rect x="8" y="-31" width="2" height="5" fill="#78350f"/>
+        <rect x="-1" y="-21" width="2" height="2" fill="#2563eb"/>`;
+    case "nami":
+      return `
+        <rect x="-6" y="-29" width="12" height="5" fill="#f97316"/>
+        <rect x="-7" y="-25" width="3" height="11" fill="#f97316"/>
+        <rect x="4" y="-25" width="3" height="11" fill="#f97316"/>
+        <rect x="-10" y="-15" width="4" height="5" fill="#fef08a" stroke="#a16207" stroke-width=".5"/>`;
+    case "law":
+      return `
+        <rect x="-7" y="-31" width="14" height="6.5" rx="2" fill="#f8fafc" stroke="#334155" stroke-width=".7"/>
+        <rect x="-4" y="-29" width="2" height="2" fill="#0f172a"/>
+        <rect x="2" y="-29.5" width="2" height="2" fill="#0f172a"/>
+        <rect x="-1" y="-27" width="2" height="1.8" fill="#0f172a"/>
+        <rect x="-1" y="-19" width="2" height="1.8" fill="#111827"/>`;
+    case "vegapunk":
+      return `
+        <rect x="-6" y="-34" width="12" height="7.5" rx="3" fill="#ef4444" stroke="#991b1b" stroke-width=".7"/>
+        <rect x="-1" y="-36" width="2" height="2.5" fill="#78350f"/>
+        <rect x="1" y="-35.5" width="3" height="1.5" fill="#22c55e"/>
+        <rect x="-4" y="-23" width="8" height="2" fill="#38bdf8" opacity=".8"/>`;
+    case "rayleigh":
+      return `
+        <rect x="-7" y="-29" width="14" height="5" fill="#e2e8f0"/>
+        <rect x="-7" y="-25" width="2.5" height="9" fill="#cbd5e1"/>
+        <rect x="4.5" y="-25" width="2.5" height="9" fill="#cbd5e1"/>
+        <rect x="-5" y="-24" width="4" height="3" fill="none" stroke="#0f172a" stroke-width=".9"/>
+        <rect x="1" y="-24" width="4" height="3" fill="none" stroke="#0f172a" stroke-width=".9"/>
+        <rect x="-4" y="-19.5" width="8" height="2.5" fill="#e2e8f0"/>`;
+    case "sanji":
+      return `
+        <rect x="-6" y="-29" width="12" height="5" fill="#facc15"/>
+        <rect x="0" y="-25" width="5" height="4.5" fill="#facc15"/>
+        <rect x="-1" y="-16" width="2" height="6" fill="#38bdf8"/>`;
+    case "jinbe":
+      return `
+        <rect x="-6" y="-28" width="12" height="4" fill="#0f172a"/>
+        <rect x="-2" y="-32" width="4" height="4" fill="#0f172a"/>
+        <rect x="-4" y="-20" width="8" height="2.2" fill="#0f172a"/>
+        <rect x="-4" y="-16" width="8" height="1.5" fill="#ef4444"/>`;
+    case "mihawk":
+      return `
+        <rect x="-10" y="-27" width="20" height="2.5" fill="#18181b"/>
+        <rect x="-6" y="-31" width="12" height="4.5" fill="#18181b"/>
+        <rect x="3" y="-32" width="6" height="2.4" fill="#f8fafc"/>
+        <rect x="-4" y="-23" width="2" height="2" fill="#facc15"/>
+        <rect x="2" y="-23" width="2" height="2" fill="#facc15"/>
+        <rect x="-2" y="-19" width="4" height="1.5" fill="#111827"/>`;
+    case "garp":
+      return `
+        <rect x="-6" y="-29" width="12" height="5" fill="#cbd5e1"/>
+        <rect x="-4" y="-19.5" width="8" height="2" fill="#cbd5e1"/>
+        <rect x="-8" y="-17" width="3" height="2" fill="#facc15"/>
+        <rect x="5" y="-17" width="3" height="2" fill="#facc15"/>`;
+    case "ace":
+      return `
+        <rect x="-9" y="-27" width="18" height="2.6" fill="#f97316" stroke="#9a3412" stroke-width=".6"/>
+        <rect x="-6" y="-31" width="12" height="4.5" fill="#f97316"/>
+        <rect x="-3.5" y="-29" width="2.5" height="2" fill="#ef4444"/>
+        <rect x="1" y="-29" width="2.5" height="2" fill="#ef4444"/>
+        <rect x="-4" y="-17" width="8" height="2" fill="#ef4444"/>`;
+    case "sabo":
+      return `
+        <rect x="-8" y="-27" width="16" height="2.2" fill="#1e293b"/>
+        <rect x="-6" y="-32" width="12" height="5.5" fill="#1e293b"/>
+        <rect x="-4.5" y="-29.5" width="3.5" height="2.2" fill="#38bdf8"/>
+        <rect x="1" y="-29.5" width="3.5" height="2.2" fill="#38bdf8"/>
+        <rect x="-6" y="-25" width="2" height="4" fill="#fde047"/>
+        <rect x="4" y="-25" width="2" height="4" fill="#fde047"/>`;
     default:
-      return "";
+      return `<rect x="-6" y="-29" width="12" height="5" fill="${hair}"/>`;
   }
 }
 
@@ -385,7 +469,7 @@ function svgBalloon(status, x, y) {
   const ball = status === "aguardando_aprovacao" || status === "parcial" ? "balloon-wait" : status === "falhou" ? "balloon-fail" : "balloon-idle";
   const fontSize = meta.balloon === "zZ" ? 7.5 : 10;
   return `
-    <g class="state-balloon ${ball}" transform="translate(${x}, ${y - 37})">
+    <g class="state-balloon ${ball}" transform="translate(${x}, ${y - 40})">
       <rect x="-9" y="-14" width="18" height="15" rx="4" fill="${meta.color}" stroke="#0f172a" stroke-width="1"/>
       <path d="M -3 1 L 0 5 L 3 1" fill="${meta.color}" stroke="#0f172a" stroke-width="1" stroke-linejoin="round"/>
       <text x="0" y="-2.5" text-anchor="middle" font-size="${fontSize}" font-weight="900" fill="${pickTextColor(meta.color)}">${esc(meta.balloon)}</text>
@@ -395,33 +479,21 @@ function svgBalloon(status, x, y) {
 function svgPixelNpc(x, y, opts) {
   const o = opts || {};
   const status = o.status || "ocioso";
-  const role = o.role || "";
-  const seed = o.seed || role || "npc";
-  const h = hashStr(seed);
-  const skin = o.skin || SKIN_TONES[h % SKIN_TONES.length];
-  const hair = HAIR_COLORS[(h >> 3) % HAIR_COLORS.length];
-  const hairStyle = (h >> 6) % 4;
-  const shirt = o.shirt || "#64748b";
-  const hat = o.hat || "#334155";
+  const role = o.role || "pauteiro";
+  const ch = ONE_PIECE_ROSTER[role] || ONE_PIECE_ROSTER.pauteiro;
+  const h = hashStr(o.seed || role || "npc");
+  const skin = ch.skin;
+  const hair = ch.hair;
+  const shirt = ch.shirt;
+  const coat = ch.coat;
+  const pants = ch.pants;
   const sleeping = status === "dormindo" || status === "pausado";
   const typing = status === "fazendo";
   const waiting = status === "aguardando_aprovacao";
   const failed = status === "falhou";
   const animClass = sleeping ? "npc-sleep" : typing ? "npc-type" : waiting ? "npc-wave" : failed ? "npc-fail" : "npc-breathe";
   const delay = (-(h % 900) / 1000).toFixed(2);
-  const pants = "#334155";
   const stroke = "#0f172a";
-
-  const hairTop = [
-    `<rect x="-6" y="-28" width="12" height="4" rx="1" fill="${hair}"/>`,
-    `<rect x="-6" y="-28" width="12" height="4" rx="1" fill="${hair}"/><rect x="-6" y="-24" width="3" height="5" fill="${hair}"/>`,
-    `<rect x="-6" y="-28" width="12" height="4" rx="1" fill="${hair}"/><circle cx="0" cy="-30.5" r="3" fill="${hair}"/>`,
-    `<rect x="-5" y="-28" width="10" height="4" rx="1" fill="${hair}"/>`,
-  ][hairStyle];
-  const hairBack =
-    hairStyle === 3
-      ? `<rect x="-7" y="-27" width="14" height="11" rx="3" fill="${hair}"/>`
-      : "";
 
   let arms = `
     <rect x="-8" y="-16" width="3" height="8" rx="1" fill="${skin}"/>
@@ -452,22 +524,56 @@ function svgPixelNpc(x, y, opts) {
   return `
     <g transform="translate(${x}, ${y}) scale(1.12)">
       <g class="npc-sprite ${animClass}" style="animation-delay:${delay}s">
-      <ellipse cx="0" cy="0.5" rx="9" ry="2.4" fill="rgba(0,0,0,0.18)"/>
-      <rect x="-5" y="-7" width="4" height="7" fill="${pants}" stroke="${stroke}" stroke-width=".7"/>
-      <rect x="1" y="-7" width="4" height="7" fill="${pants}" stroke="${stroke}" stroke-width=".7"/>
-      <rect x="-5" y="-2" width="4" height="2" rx="1" fill="#1f2937"/>
-      <rect x="1" y="-2" width="4" height="2" rx="1" fill="#1f2937"/>
-      ${hairBack}
-      <rect x="-6" y="-17" width="12" height="10" rx="2" fill="${esc(shirt)}" stroke="${stroke}" stroke-width="1"/>
-      <rect x="-2" y="-17" width="4" height="2" fill="rgba(255,255,255,.25)"/>
-      <rect x="-1" y="-15" width="2" height="5" fill="${esc(hat)}" opacity=".8"/>
-      ${arms}
-      <rect x="-5" y="-27" width="10" height="10" rx="2" fill="${skin}" stroke="${stroke}" stroke-width="1"/>
-      ${hairTop}
-      ${eyes}
-      <rect x="-1.5" y="-19.5" width="3" height="1" rx=".5" fill="#9a5b3b" opacity=".7"/>
-        ${svgRoleAccessory(role)}
+        <ellipse cx="0" cy="0.5" rx="9" ry="2.4" fill="rgba(0,0,0,0.2)"/>
+        <rect x="-5" y="-7" width="4" height="7" fill="${pants}" stroke="${stroke}" stroke-width=".7"/>
+        <rect x="1" y="-7" width="4" height="7" fill="${pants}" stroke="${stroke}" stroke-width=".7"/>
+        <rect x="-5" y="-2" width="4" height="2" rx="1" fill="#1f2937"/>
+        <rect x="1" y="-2" width="4" height="2" rx="1" fill="#1f2937"/>
+        <rect x="-6.5" y="-17" width="13" height="10" rx="2" fill="${coat}" stroke="${stroke}" stroke-width="1"/>
+        <rect x="-3.5" y="-17" width="7" height="10" fill="${shirt}"/>
+        ${arms}
+        <rect x="-5" y="-27" width="10" height="10" rx="2" fill="${skin}" stroke="${stroke}" stroke-width="1"/>
+        ${eyes}
+        <rect x="-1.5" y="-19.5" width="3" height="1" rx=".5" fill="#9a5b3b" opacity=".65"/>
+        ${svgOnePieceFeatures(ch.style, hair)}
       </g>
+    </g>`;
+}
+
+function svgFence(x, y, posts) {
+  const n = Math.max(2, posts || 5);
+  const w = (n - 1) * 18;
+  let ps = "";
+  for (let i = 0; i < n; i++) {
+    ps += `<rect x="${i * 18}" y="-11" width="4" height="12" fill="#8b5a2b" stroke="#451a03" stroke-width=".7"/>`;
+  }
+  return `
+    <g transform="translate(${x}, ${y})">
+      <rect x="0" y="-9" width="${w + 4}" height="3" fill="#a87448" stroke="#451a03" stroke-width=".7"/>
+      <rect x="0" y="-4" width="${w + 4}" height="3" fill="#a87448" stroke="#451a03" stroke-width=".7"/>
+      ${ps}
+    </g>`;
+}
+
+function svgHayBale(x, y) {
+  return `
+    <g transform="translate(${x}, ${y})">
+      <rect x="-12" y="-10" width="24" height="12" rx="2" fill="#eab308" stroke="#854d0e" stroke-width="1.2"/>
+      <rect x="-10" y="-8" width="20" height="3" fill="#fde047" opacity=".7"/>
+      <line x1="-5" y1="-10" x2="-5" y2="2" stroke="#a16207" stroke-width="1.4"/>
+      <line x1="5" y1="-10" x2="5" y2="2" stroke="#a16207" stroke-width="1.4"/>
+    </g>`;
+}
+
+function svgFlowerPatch(x, y, variant) {
+  const c1 = ["#f472b6", "#fde047", "#fb923c", "#60a5fa"][variant % 4];
+  const c2 = ["#fde047", "#f8fafc", "#f472b6", "#fde047"][variant % 4];
+  return `
+    <g transform="translate(${x}, ${y})">
+      <rect x="-8" y="-3" width="16" height="5" rx="2" fill="#3f8f3a" opacity=".7"/>
+      <rect x="-6" y="-5" width="3" height="3" fill="${c1}"/>
+      <rect x="1" y="-4" width="3" height="3" fill="${c2}"/>
+      <rect x="5" y="-6" width="3" height="3" fill="${c1}"/>
     </g>`;
 }
 
@@ -532,49 +638,66 @@ function renderRoadsAndTrees(numHouseRows) {
   roadsSig = sig;
 
   const roadYs = computeRoadYs(numHouseRows);
-  const crossX = [282, 791, 1300];
+  const worldBottom = roadYs[roadYs.length - 1] + 95;
+  const creekX = 1648;
 
-  const roadsHtml = roadYs
-    .map((ry, ri) => {
-      const faixas = crossX
-        .map((cx) => {
-          const stripes = Array.from({ length: 5 }, (_, i) => {
-            const x = cx - 20 + i * 9;
-            return `<rect x="${x}" y="${ry + 4}" width="5" height="32" fill="#e2e8f0" opacity=".82"/>`;
-          }).join("");
-          return ri === 0 ? stripes : stripes;
-        })
-        .join("");
-      const lampX = [];
-      for (let x = 110; x <= 1540; x += 240) lampX.push(x);
-      const lamps = lampX
-        .map((x, i) => `${svgLamp(x, ry + 56)}${i % 2 === 0 ? svgBush(x + 52, ry + 50, i) : ""}`)
-        .join("");
-      return `
-        <g>
-          <rect x="20" y="${ry - 8}" width="1600" height="56" fill="#b6c2cf"/>
-          <rect x="20" y="${ry}" width="1600" height="40" fill="#343b49"/>
-          <rect x="20" y="${ry}" width="1600" height="3" fill="#4b5563"/>
-          <line x1="20" y1="${ry + 20}" x2="1620" y2="${ry + 20}" stroke="#f8fafc" stroke-width="2.5" stroke-dasharray="18 16" opacity=".65"/>
-          ${faixas}
-          ${lamps}
-        </g>`;
-    })
-    .join("");
+  // Riozinho da fazenda na margem direita com margem de areia/terra
+  const creekHtml = `
+    <g>
+      <rect x="${creekX - 8}" y="20" width="68" height="${worldBottom}" rx="8" fill="#b48b56"/>
+      <rect x="${creekX}" y="20" width="52" height="${worldBottom}" rx="6" fill="url(#farm-water)" stroke="#1e6fa3" stroke-width="2"/>
+    </g>`;
+
+  const roadsHtml =
+    creekHtml +
+    roadYs
+      .map((ry, ri) => {
+        // Pontezinha de madeira onde a estrada de terra cruza o riozinho
+        const bridge = `
+          <g transform="translate(${creekX - 10}, ${ry - 2})">
+            <rect x="0" y="0" width="72" height="44" fill="#8b5a2b" stroke="#451a03" stroke-width="1.5"/>
+            ${Array.from({ length: 8 }, (_, p) => `<line x1="${p * 9 + 4}" y1="2" x2="${p * 9 + 4}" y2="42" stroke="#5c3818" stroke-width="1.2"/>`).join("")}
+            <rect x="0" y="-3" width="72" height="4" fill="#a87448" stroke="#451a03" stroke-width="1"/>
+            <rect x="0" y="43" width="72" height="4" fill="#a87448" stroke="#451a03" stroke-width="1"/>
+          </g>`;
+        const lampX = [];
+        for (let x = 110; x <= 1540; x += 240) lampX.push(x);
+        const lamps = lampX
+          .map((x, i) => `${svgLamp(x, ry + 56)}${i % 2 === 0 ? svgBush(x + 52, ry + 50, i) : svgFlowerPatch(x + 56, ry + 52, i + ri)}`)
+          .join("");
+        return `
+          <g>
+            <rect x="16" y="${ry - 6}" width="1624" height="52" rx="4" fill="#9c7140"/>
+            <rect x="18" y="${ry}" width="1620" height="40" fill="url(#dirt-road)"/>
+            <line x1="18" y1="${ry + 1}" x2="1638" y2="${ry + 1}" stroke="#7c552b" stroke-width="2"/>
+            <line x1="18" y1="${ry + 39}" x2="1638" y2="${ry + 39}" stroke="#7c552b" stroke-width="2"/>
+            ${bridge}
+            ${lamps}
+          </g>`;
+      })
+      .join("");
 
   let treeHtml = "";
+  // Cerca de fazenda no topo da vila
+  for (let fx = 36; fx <= 1560; fx += 140) {
+    treeHtml += svgFence(fx, 28, 6);
+  }
   roadYs.forEach((ry, ri) => {
     const base = ry + 70;
-    for (let x = 120; x <= 1540; x += 190) {
+    for (let x = 110; x <= 1540; x += 190) {
       const seed = hashStr(`tree-${ri}-${x}`);
       treeHtml += svgPixelTree(x + (seed % 25), base, seed);
-      if (seed % 4 === 0 && x + 70 < 1540) treeHtml += svgBench(x + 74, base + 4);
+      if (seed % 3 === 0 && x + 68 < 1540) treeHtml += svgHayBale(x + 68, base + 4);
+      else if (seed % 4 === 0 && x + 70 < 1540) treeHtml += svgBench(x + 74, base + 4);
+      if (x + 110 < 1520) treeHtml += svgFence(x + 102, base + 6, 4);
     }
   });
   for (let r = 0; r < numHouseRows; r++) {
     const yy = ROW_START_Y + r * ROW_STEP_Y + 170;
-    treeHtml += svgPixelTree(18, yy, 1);
-    treeHtml += svgPixelTree(1621, yy + 20, 2);
+    treeHtml += svgPixelTree(16, yy, 1);
+    treeHtml += svgHayBale(18, yy + 48);
+    treeHtml += svgPixelTree(1716, yy + 20, 2);
+    treeHtml += svgFlowerPatch(1712, yy + 62, r);
   }
   trees.innerHTML = treeHtml;
   roads.innerHTML = roadsHtml;
@@ -582,15 +705,17 @@ function renderRoadsAndTrees(numHouseRows) {
 
 let civicSig = "";
 
-function svgCivicNpc(x, y, role, status, label, shirt, hat, pill, seed) {
-  const w = Math.max(46, String(label || "").length * 5.4 + 12);
+function svgCivicNpc(x, y, role, status, customLabel) {
+  const meta = getCharMeta(role);
+  const label = customLabel || meta.nome;
+  const w = Math.max(54, String(label).length * 4.8 + 10);
   return `
     <g class="civic-npc">
-      ${svgPixelNpc(x, y, { role, status, shirt, hat, seed })}
+      ${svgPixelNpc(x, y, { role, status, seed: role })}
       ${svgBalloon(status, x, y)}
       <g class="civic-label" transform="translate(${x}, ${y + 7})">
-        <rect x="${(-w / 2).toFixed(1)}" y="0" width="${w.toFixed(1)}" height="11" rx="5" fill="${esc(pill)}" stroke="#0f172a" stroke-width=".8"/>
-        <text x="0" y="8" text-anchor="middle" font-size="8.5" font-weight="700" fill="#ffffff">${esc(label)}</text>
+        <rect x="${(-w / 2).toFixed(1)}" y="0" width="${w.toFixed(1)}" height="11.5" rx="5" fill="${esc(meta.pill)}" stroke="#0f172a" stroke-width=".8"/>
+        <text x="0" y="8.4" text-anchor="middle" font-size="7.8" font-weight="800" fill="#ffffff">${esc(label)}</text>
       </g>
     </g>`;
 }
@@ -653,10 +778,11 @@ function renderCivicRow() {
   const resetHora = en.reset_hora || "21:00";
 
   const civicTaskSig = (estado.fila || [])
-    .filter((t) => ["cacador", "viabilidade", "pedreiro", "analista", "demolidor", "shorteiro", "carteiro", "organizador"].includes(t.papel))
+    .filter((t) => ["cacador", "viabilidade", "pedreiro", "analista", "demolidor", "shorteiro", "carteiro", "organizador", "bibliotecario"].includes(t.papel))
     .map((t) => `${t.papel}:${t.estado}`)
     .join(",");
-  const sig = [totalRegs, pacotesProntos, cons.ocupados, cons.capacidade, mInfo.label, pctSemana, resetDia, resetHora, civicTaskSig, new Date().toDateString()].join("|");
+  const opLigado = Boolean(estado.operario_ligado);
+  const sig = [totalRegs, pacotesProntos, cons.ocupados, cons.capacidade, mInfo.label, pctSemana, resetDia, resetHora, civicTaskSig, opLigado, new Date().toDateString()].join("|");
   if (sig === civicSig) return;
   civicSig = sig;
 
@@ -714,71 +840,61 @@ function renderCivicRow() {
       <rect x="308" y="142" width="58" height="11" rx="1" fill="#8b5a2b" stroke="#4a2c17" stroke-width="1"/>
       <rect x="330" y="124" width="22" height="18" rx="2" fill="#0f172a" stroke="#334155"/>
       <rect x="333" y="127" width="16" height="12" fill="#14532d"/>
-      ${svgCivicNpc(94, 190, "cacador", civicStatus("cacador"), "Caçador", "#38bdf8", "#0284c7", "#0284c7", "cacador")}
-      ${svgCivicNpc(324, 190, "viabilidade", civicStatus("viabilidade"), "Viabilidade", "#22c55e", "#15803d", "#15803d", "viabilidade")}
-      <g class="clickable-node" data-civic="cerebro" tabindex="0" role="button" aria-label="Abrir Grande Cérebro">
-        <rect x="180" y="150" width="60" height="42" rx="4" fill="#334155" stroke="#0f172a" stroke-width="2"/>
-        <rect x="190" y="136" width="40" height="26" rx="8" fill="#0f172a" stroke="#38bdf8" stroke-width="1.5"/>
-        <ellipse cx="210" cy="149" rx="13" ry="9" fill="#f472b6"/>
-        <circle cx="205" cy="147" r="3" fill="#fbcfe8"/>
-        <rect x="196" y="116" width="28" height="14" rx="6" fill="#ffffff" stroke="#0f172a"/>
-        <text x="210" y="126" text-anchor="middle" font-size="10" font-weight="800" fill="#0f172a">...</text>
-        <text x="210" y="208" text-anchor="middle" font-size="9" font-weight="700" fill="#0f172a">clique para conversar</text>
+      <g class="clickable-node" data-civic="cacador" tabindex="0" role="button" aria-label="Nami - Caçadora">
+        ${svgCivicNpc(94, 198, "cacador", civicStatus("cacador"))}
+      </g>
+      <g class="clickable-node" data-civic="viabilidade" tabindex="0" role="button" aria-label="Law - Viabilidade">
+        ${svgCivicNpc(324, 198, "viabilidade", civicStatus("viabilidade"))}
+      </g>
+      <g class="clickable-node" data-civic="cerebro" tabindex="0" role="button" aria-label="Vegapunk - Grande Cérebro">
+        <rect x="180" y="138" width="60" height="22" rx="4" fill="#1e293b" stroke="#38bdf8" stroke-width="1.4"/>
+        <text x="210" y="152" text-anchor="middle" font-size="8.5" font-weight="800" fill="#bae6fd">CHAT IA</text>
+        ${svgCivicNpc(210, 198, "cerebro", "ocioso")}
       </g>
     </g>
 
-    <g class="clickable-node" data-civic="servidor" tabindex="0" role="button" aria-label="Servidor de memória">
+    <g class="clickable-node" data-civic="servidor" tabindex="0" role="button" aria-label="Servidor de memória — Rayleigh - Bibliotecário">
       <rect x="395" y="40" width="205" height="96" fill="url(#dark-tile)" stroke="#0f172a" stroke-width="3"/>
-      <rect x="395" y="40" width="205" height="24" fill="#4f46e5"/>
-      <text x="405" y="56" fill="#ffffff" font-size="11.5" font-weight="800">SERVIDOR</text>
-      <rect x="406" y="70" width="18" height="58" fill="#0f172a" stroke="#475569"/>
-      <rect x="428" y="70" width="18" height="58" fill="#0f172a" stroke="#475569"/>
-      <rect x="450" y="70" width="18" height="58" fill="#0f172a" stroke="#475569"/>
-      <circle cx="415" cy="80" r="2.2" fill="#22c55e" class="led ${ledAtivo ? "led-a" : ""}"/>
-      <circle cx="415" cy="90" r="2.2" fill="#38bdf8" class="led ${ledAtivo ? "led-b" : ""}"/>
-      <circle cx="437" cy="86" r="2.2" fill="#38bdf8" class="led ${ledAtivo ? "led-c" : ""}"/>
-      <circle cx="437" cy="98" r="2.2" fill="#f59e0b" class="led ${ledAtivo ? "led-a" : ""}"/>
-      <circle cx="459" cy="82" r="2.2" fill="#f59e0b" class="led ${ledAtivo ? "led-b" : ""}"/>
-      <circle cx="459" cy="100" r="2.2" fill="#22c55e" class="led ${ledAtivo ? "led-c" : ""}"/>
-      <g transform="translate(576, 84)">
-        <circle cx="0" cy="0" r="10" fill="#0f172a" stroke="#475569"/>
-        <g class="fan-spin">
-          <rect x="-1.5" y="-8" width="3" height="8" fill="#94a3b8"/>
-          <rect x="-1.5" y="-8" width="3" height="8" fill="#94a3b8" transform="rotate(120)"/>
-          <rect x="-1.5" y="-8" width="3" height="8" fill="#94a3b8" transform="rotate(240)"/>
-        </g>
-        <circle r="2" fill="#e2e8f0"/>
-      </g>
-      <text x="530" y="84" text-anchor="middle" fill="#a5b4fc" font-size="10.5" font-weight="800">MEMÓRIA</text>
-      <text x="530" y="102" text-anchor="middle" fill="#f8fafc" font-size="11" font-weight="700">${totalRegs} registros</text>
-      <text x="530" y="120" text-anchor="middle" fill="#94a3b8" font-size="9">clique: exportar TXT</text>
+      <rect x="395" y="40" width="205" height="22" fill="#4f46e5"/>
+      <text x="405" y="55" fill="#ffffff" font-size="11" font-weight="800">SERVIDOR · MEMÓRIA</text>
+      <rect x="404" y="68" width="16" height="58" fill="#0f172a" stroke="#475569"/>
+      <rect x="424" y="68" width="16" height="58" fill="#0f172a" stroke="#475569"/>
+      <circle cx="412" cy="78" r="2" fill="#22c55e" class="led ${ledAtivo ? "led-a" : ""}"/>
+      <circle cx="412" cy="88" r="2" fill="#38bdf8" class="led ${ledAtivo ? "led-b" : ""}"/>
+      <circle cx="432" cy="84" r="2" fill="#38bdf8" class="led ${ledAtivo ? "led-c" : ""}"/>
+      <circle cx="432" cy="96" r="2" fill="#f59e0b" class="led ${ledAtivo ? "led-a" : ""}"/>
+      <text x="562" y="80" text-anchor="middle" fill="#f8fafc" font-size="10.5" font-weight="800">${totalRegs} reg.</text>
+      <text x="562" y="94" text-anchor="middle" fill="#94a3b8" font-size="8">exportar TXT</text>
+      ${svgCivicNpc(492, 114, "bibliotecario", civicStatus("bibliotecario"))}
     </g>
 
-    <g class="clickable-node" data-civic="energia" tabindex="0" role="button" aria-label="Energia e configuração dos motores">
+    <g class="clickable-node" data-civic="energia" tabindex="0" role="button" aria-label="Energia e Shanks - Operador">
       <rect x="395" y="144" width="205" height="101" fill="#475569" stroke="#0f172a" stroke-width="3"/>
-      <rect x="395" y="144" width="205" height="24" fill="#eab308"/>
-      <text x="405" y="160" fill="#111827" font-size="11.5" font-weight="800">ENERGIA</text>
-      <rect x="405" y="172" width="28" height="68" rx="3" fill="#0f172a" stroke="#94a3b8" stroke-width="1.5"/>
+      <rect x="395" y="144" width="205" height="22" fill="#b45309"/>
+      <text x="405" y="159" fill="#fef3c7" font-size="11" font-weight="800">MOINHO · ENERGIA</text>
+      <rect x="404" y="170" width="26" height="68" rx="3" fill="#0f172a" stroke="#94a3b8" stroke-width="1.5"/>
       ${battHtml}
-      <text x="490" y="186" text-anchor="middle" fill="#fde047" font-size="10.5" font-weight="800">${esc(String(mInfo.label).toUpperCase())}</text>
-      <text x="490" y="206" text-anchor="middle" fill="${livre > 20 ? "#4ade80" : "#f87171"}" font-size="13" font-weight="800">${livre.toFixed(0)}% livre</text>
-      <text x="490" y="222" text-anchor="middle" fill="#e2e8f0" font-size="9.5">semana ${pctSemana.toFixed(1)}%</text>
-      <text x="490" y="236" text-anchor="middle" fill="#cbd5e1" font-size="8.5">renova ${esc(resetDia)} ${esc(resetHora)}</text>
-      <g transform="translate(565, 200)">
-        <circle r="21" fill="#1e293b" stroke="#94a3b8" stroke-width="1.5"/>
+      <text x="466" y="180" text-anchor="middle" fill="#fde047" font-size="9" font-weight="800">${esc(String(mInfo.label).toUpperCase())}</text>
+      <text x="466" y="194" text-anchor="middle" fill="${livre > 20 ? "#4ade80" : "#f87171"}" font-size="11" font-weight="800">${livre.toFixed(0)}% livre</text>
+      <text x="466" y="206" text-anchor="middle" fill="#cbd5e1" font-size="7.4">renova ${esc(resetDia)} ${esc(resetHora)}</text>
+      <g transform="translate(576, 186)">
+        <rect x="-3.5" y="0" width="7" height="32" fill="#78350f" stroke="#451a03"/>
+        <circle r="15" fill="rgba(15,23,42,.35)" stroke="#d97706" stroke-width="1.2"/>
         <g class="${turbinaAtiva ? "turbine-spin" : ""}">
-          <rect x="-2" y="-16" width="4" height="16" rx="1" fill="#e2e8f0"/>
-          <rect x="-2" y="-16" width="4" height="16" rx="1" fill="#e2e8f0" transform="rotate(120)"/>
-          <rect x="-2" y="-16" width="4" height="16" rx="1" fill="#e2e8f0" transform="rotate(240)"/>
+          <rect x="-2" y="-14" width="4" height="14" rx="1" fill="#fef3c7" stroke="#92400e" stroke-width=".6"/>
+          <rect x="-2" y="-14" width="4" height="14" rx="1" fill="#fef3c7" stroke="#92400e" stroke-width=".6" transform="rotate(90)"/>
+          <rect x="-2" y="-14" width="4" height="14" rx="1" fill="#fef3c7" stroke="#92400e" stroke-width=".6" transform="rotate(180)"/>
+          <rect x="-2" y="-14" width="4" height="14" rx="1" fill="#fef3c7" stroke="#92400e" stroke-width=".6" transform="rotate(270)"/>
         </g>
-        <circle r="3.5" fill="#f59e0b" stroke="#78350f"/>
+        <circle r="3" fill="#f59e0b" stroke="#78350f"/>
       </g>
+      ${svgCivicNpc(528, 224, "operador", opLigado ? "fazendo" : "ocioso")}
     </g>
 
-    <g class="clickable-node" data-civic="correio" tabindex="0" role="button" aria-label="Correio, pacotes prontos">
+    <g class="clickable-node" data-civic="correio" tabindex="0" role="button" aria-label="Correio — Sanji - Carteiro">
       <rect x="615" y="40" width="210" height="205" fill="url(#wood-floor)" stroke="#0f172a" stroke-width="3"/>
       <rect x="615" y="40" width="210" height="26" fill="#b45309"/>
-      <text x="626" y="57" fill="#ffffff" font-size="12" font-weight="800">CORREIO</text>
+      <text x="626" y="57" fill="#ffffff" font-size="12" font-weight="800">CORREIO · CELEIRO</text>
       <rect x="618" y="66" width="204" height="48" fill="#e2e8f0" stroke="#94a3b8"/>
       ${caixasHtml}
       ${pacotesProntos > 0 ? `
@@ -788,15 +904,15 @@ function renderCivicRow() {
           <circle cx="8" cy="15" r="3" fill="#0f172a"/>
           <circle cx="27" cy="15" r="3" fill="#0f172a"/>
         </g>` : `<rect x="778" y="188" width="34" height="16" fill="#78350f" stroke="#451a03"/>`}
-      <text x="716" y="210" text-anchor="middle" fill="#111827" font-size="14" font-weight="800">${pacotesProntos} pacote${pacotesProntos === 1 ? "" : "s"}</text>
-      <text x="716" y="226" text-anchor="middle" fill="#451a03" font-size="9" font-weight="700">PRONTOS PARA POSTAR</text>
-      ${svgCivicNpc(694, 180, "carteiro", pacotesProntos > 0 ? "aguardando_aprovacao" : civicStatus("carteiro"), "Carteiro", "#3b82f6", "#1d4ed8", "#2563eb", "carteiro")}
+      <text x="716" y="216" text-anchor="middle" fill="#111827" font-size="13" font-weight="800">${pacotesProntos} pacote${pacotesProntos === 1 ? "" : "s"}</text>
+      <text x="716" y="230" text-anchor="middle" fill="#451a03" font-size="8.5" font-weight="700">PRONTOS PARA POSTAR</text>
+      ${svgCivicNpc(694, 184, "carteiro", pacotesProntos > 0 ? "aguardando_aprovacao" : civicStatus("carteiro"))}
     </g>
 
-    <g class="clickable-node" data-civic="praca" tabindex="0" role="button" aria-label="Praça da vila">
+    <g class="clickable-node" data-civic="praca" tabindex="0" role="button" aria-label="Praça da fazenda">
       <rect x="840" y="40" width="310" height="205" fill="url(#cobble-floor)" stroke="#0f172a" stroke-width="3"/>
       <rect x="840" y="40" width="310" height="26" fill="#78716c"/>
-      <text x="852" y="57" fill="#ffffff" font-size="12" font-weight="800">PRAÇA</text>
+      <text x="852" y="57" fill="#ffffff" font-size="12" font-weight="800">PRAÇA DA FAZENDA</text>
       <g class="fountain" transform="translate(995, 112)">
         <circle r="34" fill="#94a3b8" stroke="#475569" stroke-width="2"/>
         <circle r="25" fill="#0ea5e9" stroke="#0369a1" stroke-width="1.5"/>
@@ -809,7 +925,7 @@ function renderCivicRow() {
         <circle cx="-8" cy="6" r="2" fill="#7dd3fc"/>
         <circle cx="9" cy="10" r="1.6" fill="#7dd3fc"/>
       </g>
-      <g class="clickable-node" data-civic="shorteiro" tabindex="0" role="button" aria-label="Shorteiro">
+      <g class="clickable-node" data-civic="shorteiro" tabindex="0" role="button" aria-label="Ace - Shorteiro">
         <rect x="1045" y="92" width="88" height="40" fill="#f8fafc" stroke="#0f172a" stroke-width="1.5"/>
         <rect x="1045" y="76" width="88" height="16" fill="#ec4899"/>
         <text x="1089" y="88" text-anchor="middle" fill="#ffffff" font-size="10" font-weight="800">SHORTS</text>
@@ -819,21 +935,22 @@ function renderCivicRow() {
         <rect x="1084" y="110" width="26" height="4" fill="#cbd5e1"/>
         <rect x="1084" y="118" width="30" height="4" fill="#cbd5e1"/>
       </g>
-      <g class="clickable-node" data-civic="pedreiro" tabindex="0" role="button" aria-label="Pedreiro, criar casa">
-        ${svgCivicNpc(882, 190, "pedreiro", civicStatus("pedreiro"), "Pedreiro", "#facc15", "#ca8a04", "#ca8a04", "pedreiro")}
+      <g class="clickable-node" data-civic="pedreiro" tabindex="0" role="button" aria-label="Jinbe - Pedreiro">
+        ${svgCivicNpc(892, 148, "pedreiro", civicStatus("pedreiro"))}
       </g>
-      <g class="clickable-node" data-civic="analista" tabindex="0" role="button" aria-label="Analista de desempenho">
-        ${svgCivicNpc(946, 190, "analista", civicStatus("analista"), "Analista", "#64748b", "#334155", "#475569", "analista")}
+      <g class="clickable-node" data-civic="analista" tabindex="0" role="button" aria-label="Mihawk - Analista">
+        ${svgCivicNpc(902, 218, "analista", civicStatus("analista"))}
       </g>
-      <g class="clickable-node" data-civic="demolidor" tabindex="0" role="button" aria-label="Demolidor">
-        ${svgCivicNpc(1012, 190, "demolidor", civicStatus("demolidor"), "Demolidor", "#ef4444", "#991b1b", "#b91c1c", "demolidor")}
+      <g class="clickable-node" data-civic="demolidor" tabindex="0" role="button" aria-label="Garp - Demolidor">
+        ${svgCivicNpc(1012, 218, "demolidor", civicStatus("demolidor"))}
       </g>
-      ${svgCivicNpc(1089, 190, "shorteiro", civicStatus("shorteiro"), "Shorteiro", "#fb923c", "#ea580c", "#ea580c", "shorteiro")}
-      ${svgBench(870, 222)}
-      ${svgBench(1110, 222)}
+      <g class="clickable-node" data-civic="shorteiro" tabindex="0" role="button" aria-label="Ace - Shorteiro">
+        ${svgCivicNpc(1096, 186, "shorteiro", civicStatus("shorteiro"))}
+      </g>
+      ${svgBench(1106, 228)}
     </g>
 
-    <g class="clickable-node" data-civic="consultorio" tabindex="0" role="button" aria-label="Consultório">
+    <g class="clickable-node" data-civic="consultorio" tabindex="0" role="button" aria-label="Consultório — Chopper - Médico">
       <rect x="1165" y="40" width="215" height="205" fill="#f8fafc" stroke="#0f172a" stroke-width="3"/>
       <rect x="1165" y="40" width="215" height="26" fill="#dc2626"/>
       <text x="1176" y="57" fill="#ffffff" font-size="12" font-weight="800">CONSULTÓRIO</text>
@@ -849,10 +966,10 @@ function renderCivicRow() {
       <rect x="1240" y="194" width="66" height="10" rx="1" fill="#cbd5e1" stroke="#475569"/>
       <rect x="1258" y="180" width="30" height="14" rx="1" fill="#0f172a" stroke="#334155"/>
       <rect x="1261" y="183" width="24" height="8" fill="#14532d"/>
-      ${svgCivicNpc(1273, 228, "medico", cons.ocupados > 0 ? "fazendo" : "ocioso", "Médico", "#f8fafc", "#dc2626", "#dc2626", "medico")}
+      ${svgCivicNpc(1273, 224, "medico", cons.ocupados > 0 ? "fazendo" : "ocioso")}
     </g>
 
-    <g class="clickable-node" data-civic="organizador" tabindex="0" role="button" aria-label="Organizador">
+    <g class="clickable-node" data-civic="organizador" tabindex="0" role="button" aria-label="Organizador — Sabo - Organizador">
       <rect x="1395" y="40" width="205" height="205" fill="#f1f5f9" stroke="#0f172a" stroke-width="3"/>
       <rect x="1395" y="40" width="205" height="26" fill="#0d9488"/>
       <text x="1406" y="57" fill="#ffffff" font-size="12" font-weight="800">ORGANIZADOR</text>
@@ -872,7 +989,7 @@ function renderCivicRow() {
       <rect x="1452" y="190" width="88" height="10" rx="1" fill="#92400e" stroke="#451a03"/>
       <rect x="1480" y="174" width="32" height="18" rx="1" fill="#0f172a" stroke="#334155"/>
       <rect x="1483" y="177" width="26" height="12" fill="#0f766e"/>
-      ${svgCivicNpc(1497, 226, "organizador", civicStatus("organizador"), "Organizador", "#14b8a6", "#0f766e", "#0d9488", "organizador")}
+      ${svgCivicNpc(1497, 224, "organizador", civicStatus("organizador"))}
     </g>
   `;
 }
@@ -1008,11 +1125,11 @@ function svgDesk(casaSlug, papel, status, pendCount) {
       ? "#1e40af"
       : "#0f172a";
   const screenCls = status === "falhou" ? "screen-fail" : status === "parcial" ? "screen-wait" : status === "fazendo" ? "screen-work" : status === "aguardando_aprovacao" ? "screen-wait" : "screen-idle";
-  const labelW = Math.max(44, meta.nome.length * 5.4 + 12);
+  const labelW = Math.min(144, Math.max(66, meta.nome.length * 5.2 + 12));
   return `
     <g class="clickable-node desk-cell" data-casa="${esc(casaSlug)}" data-role="${papel}" tabindex="0" role="button" aria-label="${esc(meta.nome)}: ${esc(sm.label)}">
       <rect x="0" y="52" width="150" height="16" fill="rgba(0,0,0,0.06)"/>
-      ${svgPixelNpc(96, 54, { role: papel, status, seed, shirt: meta.cor, hat: meta.pill })}
+      ${svgPixelNpc(96, 54, { role: papel, status, seed })}
       <g class="monitor">
         <rect x="20" y="10" width="40" height="26" rx="2" fill="#0f172a" stroke="#1e293b" stroke-width="1"/>
         <rect x="23" y="13" width="34" height="20" fill="${screenFill}" class="${screenCls}"/>
@@ -1040,9 +1157,9 @@ function svgDesk(casaSlug, papel, status, pendCount) {
              </g>`
           : ""
       }
-      <g class="role-label" transform="translate(75, 56)">
-        <rect x="${(-labelW / 2).toFixed(1)}" y="0" width="${labelW.toFixed(1)}" height="13" rx="6" fill="${meta.pill}" stroke="#0f172a" stroke-width="1"/>
-        <text x="0" y="9.8" text-anchor="middle" font-size="10" font-weight="700" fill="#ffffff">${esc(meta.nome)}</text>
+      <g class="role-label" transform="translate(75, 55.5)">
+        <rect x="${(-labelW / 2).toFixed(1)}" y="0" width="${labelW.toFixed(1)}" height="13.5" rx="6" fill="${meta.pill}" stroke="#0f172a" stroke-width="1"/>
+        <text x="0" y="10" text-anchor="middle" font-size="8.6" font-weight="800" fill="#ffffff">${esc(meta.nome)}</text>
       </g>
       ${svgBalloon(status, 96, 54)}
       <rect class="hit-area" x="0" y="0" width="150" height="70" fill="transparent" pointer-events="all" aria-hidden="true"/>
@@ -1169,6 +1286,8 @@ function svgHouseClose(casa, idx) {
 
       ${desksHtml}
       ${svgGarden(est, nota, isOff)}
+      ${svgFence(8, 304, 8)}
+      ${svgFence(340, 304, 8)}
     </g>`;
 }
 
@@ -1195,8 +1314,12 @@ function svgHouseFar(casa) {
     <g class="house-far">
       <rect x="3" y="4" width="485" height="290" fill="rgba(0,0,0,.22)"/>
       <rect x="0" y="0" width="485" height="290" fill="${esc(cor)}" stroke="#0f172a" stroke-width="3"/>
-      <path d="M 0 16 H 485 M 0 34 H 485 M 0 52 H 485" stroke="rgba(0,0,0,.14)" stroke-width="1.5"/>
-      <path d="M 40 0 V 60 M 120 0 V 60 M 200 0 V 60 M 280 0 V 60 M 360 0 V 60 M 440 0 V 60" stroke="rgba(0,0,0,.08)" stroke-width="1"/>
+      <path d="M 0 18 H 485 M 0 38 H 485 M 0 58 H 485" stroke="rgba(0,0,0,.15)" stroke-width="1.5"/>
+      <path d="M 16 74 H 469 V 274 H 16 Z" fill="none" stroke="rgba(255,255,255,.35)" stroke-width="3"/>
+      <line x1="18" y1="76" x2="72" y2="128" stroke="rgba(255,255,255,.32)" stroke-width="4"/>
+      <line x1="72" y1="76" x2="18" y2="128" stroke="rgba(255,255,255,.32)" stroke-width="4"/>
+      <line x1="413" y1="76" x2="467" y2="128" stroke="rgba(255,255,255,.32)" stroke-width="4"/>
+      <line x1="467" y1="76" x2="413" y2="128" stroke="rgba(255,255,255,.32)" stroke-width="4"/>
       <path d="M 0 286 H 485" stroke="rgba(0,0,0,.28)" stroke-width="6"/>
       <g transform="translate(410, -10)">
         <rect x="0" y="0" width="18" height="22" fill="#7c2d12" stroke="#451a03" stroke-width="1.2"/>
@@ -1282,14 +1405,17 @@ let lastCarTs = 0;
 const COURIER_MS = 6500;
 
 function svgWalker(frame) {
+  // Sanji - Carteiro caminhando com o pacote pronto
   return `
     <g>
-      <ellipse cx="0" cy="1" rx="6" ry="1.8" fill="rgba(0,0,0,.2)"/>
-      <rect x="${frame ? -2 : -4}" y="-6" width="2.5" height="6" fill="#334155"/>
-      <rect x="${frame ? 2 : 1}" y="-6" width="2.5" height="6" fill="#334155"/>
-      <rect x="-4" y="-13" width="8" height="8" rx="1" fill="#2563eb" stroke="#0f172a" stroke-width=".7"/>
-      <rect x="-3" y="-17" width="6" height="5" rx="1" fill="#f6d3b3" stroke="#0f172a" stroke-width=".6"/>
-      <rect x="-4" y="-18" width="8" height="2" fill="#1d4ed8"/>
+      <ellipse cx="0" cy="1" rx="6" ry="1.8" fill="rgba(0,0,0,.22)"/>
+      <rect x="${frame ? -2 : -4}" y="-6" width="2.5" height="6" fill="#020617"/>
+      <rect x="${frame ? 2 : 1}" y="-6" width="2.5" height="6" fill="#020617"/>
+      <rect x="-4" y="-13" width="8" height="8" rx="1" fill="#0f172a" stroke="#020617" stroke-width=".7"/>
+      <rect x="-1" y="-12" width="2" height="5" fill="#38bdf8"/>
+      <rect x="-3" y="-17" width="6" height="5" rx="1" fill="#f8d3b4" stroke="#0f172a" stroke-width=".6"/>
+      <rect x="-3.5" y="-19" width="7" height="2.8" fill="#facc15"/>
+      <rect x="0" y="-17" width="3" height="2.5" fill="#facc15"/>
       <rect x="4" y="-11" width="6" height="5" rx="1" fill="#b45309" stroke="#78350f" stroke-width=".6"/>
       <rect x="5" y="-10" width="4" height="1.4" fill="#fde68a"/>
     </g>`;
@@ -1305,16 +1431,23 @@ function ensureCarNodes(roadYs) {
   layer.innerHTML = "";
   carNodes = cars.map((car) => {
     const g = document.createElementNS("http://www.w3.org/2000/svg", "g");
+    // Tratorzinho com carreta de feno / trator de fazenda leve em SVG
     g.innerHTML = car.truck
-      ? `<rect width="34" height="14" rx="2" fill="${car.color}" stroke="#0f172a"/>
-         <rect x="24" y="2" width="8" height="8" fill="#38bdf8"/>
-         <rect x="4" y="2" width="14" height="8" fill="rgba(15,23,42,.35)"/>
-         <circle cx="9" cy="15" r="2.5" fill="#111827"/>
-         <circle cx="27" cy="15" r="2.5" fill="#111827"/>
+      ? `<rect x="0" y="2" width="16" height="10" rx="1" fill="#8b5a2b" stroke="#451a03"/>
+         <rect x="2" y="0" width="12" height="6" rx="1" fill="#eab308" stroke="#854d0e"/>
+         <rect x="16" y="7" width="4" height="2" fill="#451a03"/>
+         <rect x="20" y="3" width="14" height="10" rx="2" fill="#dc2626" stroke="#7f1d1d"/>
+         <rect x="22" y="-2" width="7" height="6" fill="#fef08a" stroke="#7f1d1d"/>
+         <circle cx="5" cy="13" r="2.5" fill="#111827"/>
+         <circle cx="13" cy="13" r="2.5" fill="#111827"/>
+         <circle cx="24" cy="14" r="3.5" fill="#111827" stroke="#eab308" stroke-width=".8"/>
+         <circle cx="32" cy="14" r="2.2" fill="#111827"/>
          <rect class="car-light" x="33" y="6" width="3" height="3" fill="#fde047"/>`
-      : `<rect width="22" height="11" rx="3" fill="${car.color}" stroke="#0f172a"/>
-         <rect x="5" y="2" width="10" height="7" fill="#0f172a"/>
-         <rect class="car-light" x="20" y="5" width="3" height="3" fill="#fde047"/>`;
+      : `<rect x="0" y="3" width="18" height="9" rx="2" fill="${car.color}" stroke="#0f172a"/>
+         <rect x="3" y="-1" width="8" height="5" fill="#e2e8f0" stroke="#0f172a" stroke-width=".8"/>
+         <circle cx="5" cy="13" r="3.2" fill="#111827" stroke="#facc15" stroke-width=".8"/>
+         <circle cx="15" cy="13" r="2.2" fill="#111827"/>
+         <rect class="car-light" x="17" y="5" width="3" height="3" fill="#fde047"/>`;
     layer.appendChild(g);
     return g;
   });
@@ -1403,7 +1536,7 @@ function renderHUD() {
 
   const opOn = Boolean(estado.operario_ligado);
   const btnOp = $("#btn-operario");
-  btnOp.textContent = opOn ? "Operário: ON" : "Operário: OFF";
+  btnOp.textContent = opOn ? "Shanks - Operador: ON" : "Shanks - Operador: OFF";
   btnOp.className = `hud-pill ${opOn ? "green" : "dark"}`;
 
   const msgs = estado.mensagens || [];
@@ -1445,19 +1578,21 @@ function renderSidebar() {
   const q = ($("#sidebar-filter").value || "").trim().toLowerCase();
 
   const labItems = [
-    { key: "cacador", label: "Caçador de Nichos", dot: "#38bdf8" },
-    { key: "viabilidade", label: "Analista de Viabilidade", dot: "#22c55e" },
-    { key: "cerebro", label: "Grande Cérebro", dot: "#ec4899" },
+    { key: "cacador", label: "Nami - Caçadora de Nichos", dot: "#f97316" },
+    { key: "viabilidade", label: "Law - Analista de Viabilidade", dot: "#facc15" },
+    { key: "cerebro", label: "Vegapunk - Grande Cérebro", dot: "#ec4899" },
   ].filter((i) => !q || i.label.toLowerCase().includes(q));
 
   const cityItems = [
-    { key: "pedreiro", label: "Pedreiro", dot: "#facc15" },
-    { key: "demolidor", label: "Demolidor", dot: "#ef4444" },
-    { key: "analista", label: "Analista de Desempenho", dot: "#94a3b8" },
-    { key: "correio", label: "Carteiro (Correio)", dot: "#3b82f6" },
-    { key: "shorteiro", label: "Shorteiro", dot: "#fb923c" },
-    { key: "consultorio", label: "Consultório (SUS)", dot: "#dc2626" },
-    { key: "organizador", label: "Organizador", dot: "#14b8a6" },
+    { key: "energia", label: "Shanks - Operador (Energia)", dot: "#dc2626" },
+    { key: "servidor", label: "Rayleigh - Bibliotecário", dot: "#818cf8" },
+    { key: "pedreiro", label: "Jinbe - Pedreiro", dot: "#f59e0b" },
+    { key: "demolidor", label: "Garp - Demolidor", dot: "#ef4444" },
+    { key: "analista", label: "Mihawk - Analista", dot: "#94a3b8" },
+    { key: "correio", label: "Sanji - Carteiro (Correio)", dot: "#3b82f6" },
+    { key: "shorteiro", label: "Ace - Shorteiro", dot: "#fb923c" },
+    { key: "consultorio", label: "Chopper - Médico (SUS)", dot: "#f472b6" },
+    { key: "organizador", label: "Sabo - Organizador", dot: "#14b8a6" },
   ].filter((i) => !q || i.label.toLowerCase().includes(q));
 
   let html = "";
@@ -1640,11 +1775,11 @@ function openRoleDrawer(slug, papel) {
         <div class="form-row" style="margin-top:6px;">
           <label>Enviar correção para</label>
           <select id="aud-destino">
-            <option value="roteirista">Roteirista</option>
-            <option value="narrador">Narrador</option>
-            <option value="editor" selected>Editor</option>
-            <option value="designer">Designer</option>
-            <option value="pauteiro">Pauteiro</option>
+            <option value="roteirista">Robin - Roteirista</option>
+            <option value="narrador">Brook - Narrador</option>
+            <option value="editor" selected>Franky - Editor</option>
+            <option value="designer">Usopp - Designer</option>
+            <option value="pauteiro">Luffy - Pauteiro</option>
           </select>
         </div>
         <div class="form-row"><label>O que corrigir (salva regra permanente no servidor)</label><textarea id="aud-corr-txt" rows="3" placeholder="Ex.: Gancho fraco nos primeiros 15s, ou narração com pausa longa..."></textarea></div>
@@ -1808,19 +1943,19 @@ async function openCivicDrawer(key) {
           .join("")}
         <button class="hud-pill green" onclick="salvarChavesEnv()">🔐 Salvar chaves no .env</button>
       </div>`;
-    return openDrawer("⚡ Energia & Config. — OpenCode Go & Codex", "Rodízio 95%, Pipeline Híbrido e .env", html, { type: "civic", key });
+    return openDrawer("⚡ Shanks - Operador · Energia & Config.", "Rodízio 95%, Pipeline Híbrido e .env", html, { type: "civic", key });
   }
 
   if (key === "servidor") {
     const html = `
       <div class="card">
-        <p><strong>${estado.servidor?.total_registros || 0} registros</strong> armazenados entre memórias das casas, lições do Auditor e conversas do Grande Cérebro.</p>
+        <p><strong>${estado.servidor?.total_registros || 0} registros</strong> armazenados entre memórias das casas, lições do Zoro - Auditor e conversas do Vegapunk - Grande Cérebro.</p>
         <a class="hud-pill blue" href="/api/memoria/exportar" download style="text-decoration:none;">⬇ Exportar Memória (TXT)</a>
       </div>
       <div class="card">
-        <button class="hud-pill dark" onclick="dispararGlobal('bibliotecario','Organizar lições e gerar relatório do dia.')">📚 Organizar Memória (Bibliotecário)</button>
+        <button class="hud-pill dark" onclick="dispararGlobal('bibliotecario','Organizar lições e gerar relatório do dia.')">📚 Rayleigh - Bibliotecário (Organizar Memória)</button>
       </div>`;
-    return openDrawer("🖥️ Servidor de Memória", "Histórico permanente da Vila", html, { type: "civic", key });
+    return openDrawer("🖥️ Rayleigh - Bibliotecário · Servidor", "Histórico permanente da Fazenda", html, { type: "civic", key });
   }
 
   if (key === "consultorio") {
@@ -1846,26 +1981,26 @@ async function openCivicDrawer(key) {
           )
           .join("") || "<p>Nenhum agendamento.</p>"}
       </div>`;
-    return openDrawer("🏥 Consultório (SUS)", "Fila sequencial inteligente", html, { type: "civic", key });
+    return openDrawer("🏥 Chopper - Médico · Consultório (SUS)", "Fila sequencial inteligente", html, { type: "civic", key });
   }
 
   if (key === "organizador") {
     const html = `
       <div class="card">
-        <strong>Organizador de Canal & Agendamento</strong>
+        <strong>Sabo - Organizador de Canal & Agendamento</strong>
         <div class="form-row" style="margin-top:6px;"><label>Casa</label><select id="org-casa">${optsCasas}</select></div>
         <div class="form-row"><label>Pedido livre (subir vídeos do Correio, agendar privados, playlists, comunidade, comentário fixado)</label>
           <textarea id="org-instr" rows="4" placeholder="Ex.: Pegar vídeos prontos do Correio, otimizar tags/descrições, organizar playlists e preparar post da comunidade."></textarea>
         </div>
-        <button class="hud-pill blue" onclick="enviarOrganizador()">📅 Enviar ao Organizador</button>
+        <button class="hud-pill blue" onclick="enviarOrganizador()">📅 Enviar para Sabo - Organizador</button>
       </div>`;
-    return openDrawer("📅 Organizador", "Publicação, playlists e comunidade", html, { type: "civic", key });
+    return openDrawer("📅 Sabo - Organizador", "Publicação, playlists e comunidade", html, { type: "civic", key });
   }
 
   if (key === "shorteiro") {
     const html = `
       <div class="card">
-        <strong>Quiosque de Shorts (1 a 30)</strong>
+        <strong>Ace - Shorteiro (1 a 30 Shorts)</strong>
         <div class="form-row" style="margin-top:6px;"><label>Casa</label><select id="sh-casa">${optsCasas}</select></div>
         <div class="form-row"><label>Quantidade de Shorts (1–30)</label><input id="sh-qtd" type="number" min="1" max="30" value="5"></div>
         <div class="form-row"><label>Link de Short referência (opcional)</label><input id="sh-ref" placeholder="https://youtube.com/shorts/..."></div>
@@ -1874,7 +2009,7 @@ async function openCivicDrawer(key) {
           <button class="hud-pill dark" onclick="enviarShorteiro(true)">🏥 Agendar no Consultório</button>
         </div>
       </div>`;
-    return openDrawer("✂️ Shorteiro (Quiosque)", "Adapta Shorts virais para qualquer nicho", html, { type: "civic", key });
+    return openDrawer("✂️ Ace - Shorteiro", "Adapta Shorts virais para qualquer nicho", html, { type: "civic", key });
   }
 
   if (key === "correio") {
@@ -1894,7 +2029,7 @@ async function openCivicDrawer(key) {
           )
           .join("")
       : `<div class="card">Nenhum pacote no Correio ainda.</div>`;
-    return openDrawer("📮 Correio", "Pacotes prontos para postar", html, { type: "civic", key });
+    return openDrawer("📮 Sanji - Carteiro · Correio", "Pacotes prontos para postar", html, { type: "civic", key });
   }
 
   if (key === "cacador" || key === "viabilidade" || key === "laboratorio") {
@@ -1902,12 +2037,12 @@ async function openCivicDrawer(key) {
       <div class="card">
         <div class="form-row"><label>Foco de pesquisa</label><input id="lab-q" value="Buscar 5 nichos dark em alta no Brasil e exterior com baixo risco."></div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
-          <button class="hud-pill blue" onclick="dispararGlobal('cacador', document.getElementById('lab-q').value)">🔭 Caçador de Nichos</button>
-          <button class="hud-pill green" onclick="dispararGlobal('viabilidade', document.getElementById('lab-q').value)">📐 Viabilidade</button>
-          <button class="hud-pill purple" onclick="openBrainOverlay()">🧠 Abrir Grande Cérebro</button>
+          <button class="hud-pill blue" onclick="dispararGlobal('cacador', document.getElementById('lab-q').value)">🔭 Nami - Caçadora</button>
+          <button class="hud-pill green" onclick="dispararGlobal('viabilidade', document.getElementById('lab-q').value)">📐 Law - Viabilidade</button>
+          <button class="hud-pill purple" onclick="openBrainOverlay()">🧠 Vegapunk - Grande Cérebro</button>
         </div>
       </div>`;
-    return openDrawer("🔬 Laboratório de Pesquisa", "Caçador, Viabilidade e Grande Cérebro", html, { type: "civic", key });
+    return openDrawer("🔬 Laboratório · Nami, Law & Vegapunk", "Pesquisa, viabilidade e estratégia", html, { type: "civic", key });
   }
 
   if (key === "pedreiro" || key === "praca") {
@@ -1916,20 +2051,20 @@ async function openCivicDrawer(key) {
   }
 
   if (key === "analista") {
-    const html = `<div class="card"><p>O Analista avalia as entregas semanais e atribui notas <strong>S, A, B, C, D ou E</strong> em cada casa.</p>
+    const html = `<div class="card"><p><strong>Mihawk - Analista</strong> avalia as entregas semanais e atribui notas <strong>S, A, B, C, D ou E</strong> em cada casa.</p>
       <button class="hud-pill blue" onclick="rodarAnalista()">📊 Rodar Análise Semanal</button></div>`;
-    return openDrawer("📊 Analista de Desempenho", "Notas semanais da Vila", html, { type: "civic", key });
+    return openDrawer("📊 Mihawk - Analista de Desempenho", "Notas semanais da Fazenda", html, { type: "civic", key });
   }
 
   if (key === "demolidor") {
     const html = `
       <div class="card">
-        <strong>Demolidor (Enviar Casa para Lixeira)</strong>
+        <strong>Garp - Demolidor (Enviar Casa para Lixeira)</strong>
         <div class="form-row" style="margin-top:6px;"><label>Casa</label><select id="dem-slug">${optsCasas}</select></div>
         <div class="form-row"><label>Confirme digitando o nome exato do canal</label><input id="dem-conf" placeholder="Nome exato"></div>
         <button class="hud-pill red" onclick="demolirCasaDrawer()">🏚️ Demolir Casa (Lixeira)</button>
       </div>`;
-    return openDrawer("🏚️ Demolidor", "Arquiva e envia pastas para a Lixeira", html, { type: "civic", key });
+    return openDrawer("🏚️ Garp - Demolidor", "Arquiva e envia pastas para a Lixeira", html, { type: "civic", key });
   }
 }
 
@@ -1941,8 +2076,9 @@ function openApprovalDrawer() {
       ? aprovs
           .map((t) => {
             const casa = (estado.casas || []).find((c) => c.slug === t.casa);
+            const chLabel = getCharMeta(t.papel).nome;
             return `<div class="card">
-              <strong>CASA ${casa?.numero || "?"} · ${esc(t.papel.toUpperCase())}${t.estado === "parcial" ? " · PARCIAL" : ""}</strong>
+              <strong>CASA ${casa?.numero || "?"} · ${esc(chLabel)}${t.estado === "parcial" ? " · PARCIAL" : ""}</strong>
               <p>${esc(maskText(t.resumo || t.pergunta))}</p>
               <div class="form-row"><input id="apv-cmt-${esc(t.id)}" placeholder="Comentário..."></div>
               <div style="display:flex;gap:6px;flex-wrap:wrap;">
@@ -2075,8 +2211,8 @@ function openNewChannelModal() {
     </div>
     <div class="form-row"><label>Canais de referência (mínimo 3 links, um por linha)</label><textarea id="nc-refs" rows="3" placeholder="https://youtube.com/@..."></textarea></div>
     <div class="form-row"><label>Prompt inicial para o Pauteiro</label><textarea id="nc-prompt" rows="2">Pesquisar os vídeos mais virais das referências e sugerir 5 pautas com gancho forte.</textarea></div>
-    <button class="hud-pill blue" onclick="criarCasa()">🧱 Pedreiro: Construir Casa</button>`;
-  openCenterModal("+ Nova Casa (Canal Dark)", "O Pedreiro cria as pastas, memória e abre a linha de produção", html);
+    <button class="hud-pill blue" onclick="criarCasa()">🧱 Jinbe - Pedreiro: Construir Casa</button>`;
+  openCenterModal("+ Nova Casa (Canal Dark)", "Jinbe - Pedreiro cria as pastas, memória e abre a linha de produção", html);
 }
 
 /* ==================== Global Action Handlers ==================== */
@@ -2651,7 +2787,7 @@ function bindEvents() {
         await apiPost("/api/operario", { acao: next });
         await refreshEstado();
         const ligado = Boolean(estado?.operario_ligado);
-        showToast(ligado ? "Operário da Vila LIGADO!" : "Operário desligado.", ligado ? "ok" : "info");
+        showToast(ligado ? "Shanks - Operador LIGADO!" : "Shanks - Operador desligado.", ligado ? "ok" : "info");
       } catch (err) {
         showToast(err.message, "err");
       }
