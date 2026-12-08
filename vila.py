@@ -5,13 +5,15 @@ import argparse
 import json
 import mimetypes
 import re
+import secrets
+import threading
 import time
 import urllib.parse
 import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import energia
 import lixeira
@@ -19,15 +21,21 @@ import operario
 import pesquisador
 import pipeline_hibrido
 from storage import (
+    ALLOWED_ENV_KEYS,
     APP_DIR,
     BASE_DIR,
     CANAIS_DIR,
     CORREIO_DIR,
     DADOS_DIR,
     FUNCIONARIOS_DIR,
+    KIT_ENV_KEYS,
     MEMORIA_DIR,
     RELATORIOS_DIR,
+    _parse_env_file,
     append_mensagem,
+    carregar_env_seguro,
+    env_no_repositorio,
+    external_env_path,
     is_within,
     now_iso,
     read_json,
@@ -45,20 +53,73 @@ CEREBRO_DIR = DADOS_DIR / "cerebro"
 CATALOGO_PATH = FUNCIONARIOS_DIR / "catalogo.json"
 
 HOUSE_COLORS = ["#ef4444", "#f59e0b", "#22c55e", "#0ea5e9", "#6366f1", "#a855f7"]
-MANAGER = operario.OperarioManager()
+MANAGER = operario.OperarioManager(auto_recover=False)
+CSRF_TOKEN = secrets.token_hex(24)
+
+_JOBS_LOCK = threading.Lock()
+_JOBS: dict[str, dict[str, Any]] = {}
+
+_CACHE_LOCK = threading.Lock()
+_SCAN_CACHE: dict[str, tuple[float, Any]] = {}
 
 
-ALLOWED_ENV_KEYS = [
-    "PEXELS_API_KEY",
-    "PIXABAY_API_KEY",
-    "CONTATO_USER_AGENT",
-    "ELEVENLABS_API_KEY",
-    "GEMINI_API_KEY",
-    "DARKPLANNER_API_KEY",
-    "OPENAI_API_KEY",
-    "YOUTUBE_API_KEY",
-]
-KIT_ENV_KEYS = {"PEXELS_API_KEY", "PIXABAY_API_KEY", "CONTATO_USER_AGENT", "ELEVENLABS_API_KEY", "GEMINI_API_KEY", "DARKPLANNER_API_KEY"}
+def _cached(key: str, ttl: float, loader: Callable[[], Any]) -> Any:
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        hit = _SCAN_CACHE.get(key)
+        if hit and (now - hit[0]) < ttl:
+            return hit[1]
+    val = loader()
+    with _CACHE_LOCK:
+        _SCAN_CACHE[key] = (now, val)
+    return val
+
+
+def _invalidate_state_cache() -> None:
+    with _CACHE_LOCK:
+        _SCAN_CACHE.clear()
+
+
+def _start_bg_job(tipo: str, fn: Callable[[], Any]) -> dict[str, Any]:
+    jid = f"J-{int(time.time() * 1000)}-{secrets.token_hex(3)}"
+    entry: dict[str, Any] = {
+        "id": jid,
+        "tipo": tipo,
+        "estado": "rodando",
+        "criado": now_iso(),
+        "fim": None,
+        "resultado": None,
+        "erro": "",
+    }
+    with _JOBS_LOCK:
+        _JOBS[jid] = entry
+        if len(_JOBS) > 60:
+            for old_k in list(_JOBS.keys())[:-60]:
+                _JOBS.pop(old_k, None)
+
+    def _run() -> None:
+        try:
+            res = fn()
+            with _JOBS_LOCK:
+                entry["estado"] = "concluido"
+                entry["resultado"] = res
+                entry["fim"] = now_iso()
+        except Exception as exc:
+            with _JOBS_LOCK:
+                entry["estado"] = "erro"
+                entry["erro"] = str(exc)
+                entry["fim"] = now_iso()
+        finally:
+            _invalidate_state_cache()
+
+    threading.Thread(target=_run, name=f"job-{tipo}-{jid}", daemon=True).start()
+    return {"ok": True, "assincrono": True, "job_id": jid, "estado": "rodando"}
+
+
+def _get_job(jid: str) -> dict[str, Any] | None:
+    with _JOBS_LOCK:
+        item = _JOBS.get(jid)
+        return dict(item) if item else None
 
 
 def _mask_secret(val: str) -> str:
@@ -69,19 +130,14 @@ def _mask_secret(val: str) -> str:
 
 
 def _load_env_masked() -> dict[str, dict[str, Any]]:
-    """Retorna apenas status e máscara (últimos 4 caracteres) de cada chave no .env."""
-    env_path = BASE_DIR / ".env"
+    """Retorna apenas status e máscara (últimos 4 caracteres) das chaves do .env externo (e legado)."""
+    legacy = _parse_env_file(BASE_DIR / ".env")
+    ext = _parse_env_file(external_env_path())
+    merged = {**legacy, **{k: v for k, v in ext.items() if v}}
     out = {k: {"configurada": False, "mascara": ""} for k in ALLOWED_ENV_KEYS}
-    if not env_path.exists():
-        return out
-    for line in env_path.read_text(encoding="utf-8", errors="ignore").splitlines():
-        s = line.strip()
-        if not s or s.startswith("#") or "=" not in s:
-            continue
-        k, v = s.split("=", 1)
-        k = k.strip()
-        v = v.strip()
-        if k in out and v:
+    for k in ALLOWED_ENV_KEYS:
+        v = merged.get(k, "").strip()
+        if v:
             out[k] = {"configurada": True, "mascara": _mask_secret(v)}
     return out
 
@@ -122,11 +178,19 @@ def _save_env_keys(raw_updates: dict[str, Any]) -> dict[str, dict[str, Any]]:
         elif val:
             clean[k] = val
     if clean:
-        _write_env_file(BASE_DIR / ".env", clean)
+        # Grava fora do repositório para evitar exposição a agentes CLI e commits acidentais
+        _write_env_file(external_env_path(), clean)
+        # Se o usuário limpou uma chave que existia no .env legado da raiz, limpa lá também
+        legacy_env = BASE_DIR / ".env"
+        if legacy_env.exists():
+            limpar_legado = {k: "" for k, v in clean.items() if v == ""}
+            if limpar_legado:
+                _write_env_file(legacy_env, limpar_legado)
         kit_updates = {k: v for k, v in clean.items() if k in KIT_ENV_KEYS}
-        if kit_updates:
-            kit_env = BASE_DIR / "skills" / "Video-Cinematografico" / "config" / ".env"
-            _write_env_file(kit_env, kit_updates)
+        kit_dir = BASE_DIR / "skills" / "Video-Cinematografico" / "config"
+        if kit_updates and kit_dir.exists():
+            _write_env_file(kit_dir / ".env", kit_updates)
+        carregar_env_seguro()
     return _load_env_masked()
 
 
@@ -216,9 +280,9 @@ def montar_estado() -> dict[str, Any]:
     en = energia.status_energia(cfg)
 
     tarefas = fila.get("tarefas", [])
-    aprovacoes = [t for t in tarefas if t.get("estado") == "aguardando_aprovacao"]
+    aprovacoes = [t for t in tarefas if t.get("estado") in ("aguardando_aprovacao", "parcial")]
     casas_ativas = [c for c in vila.get("casas", []) if not c.get("arquivado")]
-    pacotes_correio = _listar_correio()
+    pacotes_correio = _cached("correio", 4.0, _listar_correio)
 
     trabalhando_total = sum(1 for t in tarefas if t.get("estado") == "fazendo")
 
@@ -240,16 +304,18 @@ def montar_estado() -> dict[str, Any]:
         t_casa = [t for t in tarefas if t.get("casa") == slug]
         ativa = next((t for t in reversed(t_casa) if t.get("estado") == "fazendo"), None)
         pend = next((t for t in reversed(t_casa) if t.get("estado") == "aguardando_aprovacao"), None)
-        erro = next((t for t in reversed(t_casa) if t.get("estado") == "falhou"), None)
         na_fila = [t for t in t_casa if t.get("estado") in ("fila", "esperando_energia")]
+        ultima = t_casa[-1] if t_casa else None
         if casa.get("pausado"):
             estado_visual = "pausado"
         elif ativa:
             estado_visual = "fazendo"
         elif pend:
             estado_visual = "aguardando_aprovacao"
-        elif erro and not na_fila:
+        elif ultima and ultima.get("estado") == "falhou" and not na_fila:
             estado_visual = "falhou"
+        elif ultima and ultima.get("estado") == "parcial" and not na_fila:
+            estado_visual = "parcial"
         elif na_fila:
             estado_visual = na_fila[0]["estado"]
         else:
@@ -278,13 +344,15 @@ def montar_estado() -> dict[str, Any]:
                 estado_papel[p] = "aguardando_aprovacao"
             elif any(t["estado"] in ("fila", "esperando_energia") for t in tp):
                 estado_papel[p] = "fila"
-            elif any(t["estado"] == "falhou" for t in tp):
+            elif tp and tp[-1].get("estado") == "falhou":
                 estado_papel[p] = "falhou"
+            elif tp and tp[-1].get("estado") == "parcial":
+                estado_papel[p] = "parcial"
             else:
                 estado_papel[p] = "dormindo" if casa.get("pausado") else "ocioso"
         casa["pendentes_por_papel"] = pendentes_papel
         casa["estado_por_papel"] = estado_papel
-        casa["thumbs_recentes"] = _thumbs_recentes(slug)
+        casa["thumbs_recentes"] = _cached(f"thumbs:{slug}", 6.0, lambda s=slug: _thumbs_recentes(s))
         out_path = DADOS_DIR / "analise" / slug / "outliers_referencias.json"
         if out_path.exists():
             od = read_json(out_path, {})
@@ -305,10 +373,12 @@ def montar_estado() -> dict[str, Any]:
 
     return {
         "agora": now_iso(),
+        "csrf_token": CSRF_TOKEN,
         "config": cfg,
         "operario_ligado": MANAGER.ativo,
-        "ambiente": operario.detectar_ferramentas(),
-        "chaves": _load_env_status(),
+        "ambiente": _cached("ambiente", 30.0, operario.detectar_ferramentas),
+        "chaves": _cached("chaves_status", 10.0, _load_env_status),
+        "env_no_repo": env_no_repositorio(),
         "catalogo": catalogo,
         "kpis": {
             "total_casas": len(casas_ativas),
@@ -321,12 +391,12 @@ def montar_estado() -> dict[str, Any]:
         "fila": tarefas[-140:],
         "aprovacoes": aprovacoes,
         "energia": en,
-        "servidor": {"total_registros": _contar_registros_servidor()},
+        "servidor": {"total_registros": _cached("registros_srv", 6.0, _contar_registros_servidor)},
         "consultorio": {"agendamentos": agendamentos[-30:], "ocupados": len(ag_pendentes), "capacidade": 10},
-        "cerebro_resumo": _cerebro_resumo(),
+        "cerebro_resumo": _cached("cerebro_resumo", 5.0, _cerebro_resumo),
         "mensagens": msgs.get("mensagens", [])[-60:],
         "correio": pacotes_correio,
-        "relatorios": _listar_relatorios(),
+        "relatorios": _cached("relatorios", 6.0, _listar_relatorios),
     }
 
 
@@ -392,7 +462,7 @@ def _criar_casa(body: dict[str, Any]) -> dict[str, Any]:
         "pasta": pasta_rel,
         "videos_semana": freq,
         "etapa_atual": "pedreiro",
-        "ultimo_video": "001",
+        "ultimo_video": "000",
         "prompt_pauteiro": prompt_pauteiro,
         "referencias": refs,
         "tts_motor": tts_motor,
@@ -420,18 +490,26 @@ def _criar_casa(body: dict[str, Any]) -> dict[str, Any]:
     return nova
 
 
+class ConflitoVila(Exception):
+    """Violação de estado (ex.: aprovar duas vezes a mesma tarefa) → HTTP 409."""
+
+
 def _aprovar_tarefa(body: dict[str, Any]) -> dict[str, Any]:
     tid = (body.get("tarefa") or "").strip()
     decisao = (body.get("decisao") or "aprovar").strip().lower()
     comentario = (body.get("comentario") or "").strip()
     if not tid:
         raise ValueError("ID da tarefa é obrigatório.")
+    if decisao not in ("aprovar", "ajuste"):
+        raise ValueError("Decisão inválida: use 'aprovar' ou 'ajuste'.")
 
     alvo: dict[str, Any] = {}
 
     def _mutate(data: dict[str, Any]) -> dict[str, Any]:
         for t in data.get("tarefas", []):
             if t.get("id") == tid:
+                if t.get("estado") not in ("aguardando_aprovacao", "parcial"):
+                    raise ConflitoVila(f"Tarefa {tid} já foi processada (estado atual: {t.get('estado')}).")
                 alvo.update(t)
                 t["estado"] = "feito"
                 t["fim"] = now_iso()
@@ -440,17 +518,23 @@ def _aprovar_tarefa(body: dict[str, Any]) -> dict[str, Any]:
                         t["comentario_dono"] = comentario
                 else:
                     t["ajuste_solicitado"] = comentario or "Ajustar conforme revisão do dono."
-        return data
+                return data
+        raise ValueError("Tarefa não encontrada.")
 
     update_json(FILA_PATH, {"tarefas": []}, _mutate)
-    if not alvo:
-        raise ValueError("Tarefa não encontrada.")
 
     casa = alvo.get("casa", "")
     papel = alvo.get("papel", "")
-    prox = alvo.get("proximo", "nenhum")
+    prox = (alvo.get("proximo") or "nenhum").strip().lower()
+    vp = alvo.get("video_pasta")
+    tent = int(alvo.get("tentativa_auditoria", 0))
+    # Tarefas antigas de roteirista podem não ter pasta; reserva uma única para narrador+designer.
+    if papel == "roteirista" and casa and not vp:
+        casa_obj = operario._buscar_casa(casa)
+        if casa_obj:
+            vp = str(operario._proximo_video_pasta(casa_obj).relative_to(BASE_DIR))
 
-    if casa and comentario:
+    if casa and comentario and decisao == "ajuste":
         lic_path = MEMORIA_DIR / casa / "LICOES.txt"
         lic_path.parent.mkdir(parents=True, exist_ok=True)
         with lic_path.open("a", encoding="utf-8") as fh:
@@ -459,18 +543,19 @@ def _aprovar_tarefa(body: dict[str, Any]) -> dict[str, Any]:
     if decisao == "aprovar":
         append_mensagem(f"Aprovado ({tid} · {papel}).", tipo="aprovado", casa=casa, papel=papel)
         if papel == "roteirista" and casa:
-            t1 = operario.enfileirar_tarefa(casa, "narrador", f"Narrar roteiro aprovado ({tid}).", pai=tid, video_pasta=alvo.get("video_pasta"))
-            t2 = operario.enfileirar_tarefa(casa, "designer", f"Criar thumbnail do roteiro ({tid}).", pai=tid, video_pasta=alvo.get("video_pasta"))
+            t1 = operario.enfileirar_tarefa(casa, "narrador", f"Narrar roteiro aprovado ({tid}).", pai=tid, video_pasta=vp, tentativa_auditoria=tent)
+            t2 = operario.enfileirar_tarefa(casa, "designer", f"Criar thumbnail do roteiro ({tid}).", pai=tid, video_pasta=vp, tentativa_auditoria=tent)
             return {"ok": True, "decisao": "aprovar", "proxima_tarefa": t1["id"], "paralela": t2["id"]}
         catalogo = read_json(CATALOGO_PATH, {"funcionarios": {}})
-        if prox in catalogo.get("funcionarios", {}):
+        if prox in catalogo.get("funcionarios", {}) and prox != papel:
             extra = f" Comentário: {comentario}" if comentario else ""
             nova = operario.enfileirar_tarefa(
                 casa=casa,
                 papel=prox,
                 instrucao=f"Seguir após aprovação de {papel} ({tid}).{extra}",
                 pai=tid,
-                video_pasta=alvo.get("video_pasta"),
+                video_pasta=vp,
+                tentativa_auditoria=tent,
             )
             return {"ok": True, "decisao": "aprovar", "proxima_tarefa": nova["id"]}
         return {"ok": True, "decisao": "aprovar", "proxima_tarefa": None}
@@ -480,7 +565,8 @@ def _aprovar_tarefa(body: dict[str, Any]) -> dict[str, Any]:
         papel=papel,
         instrucao=f"Refazer {papel} ({tid}) com ajuste: {comentario or 'melhorar qualidade e gancho.'}",
         pai=tid,
-        video_pasta=alvo.get("video_pasta"),
+        video_pasta=vp,
+        tentativa_auditoria=tent,
     )
     append_mensagem(f"Ajuste pedido para {papel} ({tid}).", tipo="ajuste", casa=casa, papel=papel)
     return {"ok": True, "decisao": "ajuste", "proxima_tarefa": nova["id"]}
@@ -504,9 +590,14 @@ def _aprovar_temas_pauteiro(body: dict[str, Any]) -> dict[str, Any]:
     update_json(VILA_PATH, {"casas": []}, _mut_vila)
 
     # Fecha tarefas aguardando_aprovacao do pauteiro nesta casa
+    pauta_vp = ""
+
     def _close_pauteiro(data: dict[str, Any]) -> dict[str, Any]:
+        nonlocal pauta_vp
         for t in data.get("tarefas", []):
-            if t.get("casa") == slug and t.get("papel") == "pauteiro" and t.get("estado") == "aguardando_aprovacao":
+            if t.get("casa") == slug and t.get("papel") == "pauteiro" and t.get("estado") in ("aguardando_aprovacao", "parcial"):
+                if t.get("video_pasta"):
+                    pauta_vp = t["video_pasta"]
                 t["estado"] = "feito"
                 t["fim"] = now_iso()
         return data
@@ -522,11 +613,14 @@ def _aprovar_temas_pauteiro(body: dict[str, Any]) -> dict[str, Any]:
     if not escolhidos and casa_temas:
         escolhidos = [casa_temas[0]]
     criadas = []
-    for tm in escolhidos:
+    for i, tm in enumerate(escolhidos):
+        # O primeiro tema continua na pasta reservada pelo pauteiro; os demais ganham pastas novas.
+        vp = pauta_vp if i == 0 and pauta_vp else None
         t = operario.enfileirar_tarefa(
             casa=slug,
             papel="roteirista",
             instrucao=f"Escrever roteiro completo para o tema aprovado: '{tm['titulo']}' (Gancho: {tm.get('gancho','')}).",
+            video_pasta=vp,
         )
         criadas.append(t["id"])
     append_mensagem(f"{len(criadas)} tema(s) aprovado(s) no Pauteiro de {slug} → Roteirista.", tipo="aprovado", casa=slug, papel="pauteiro")
@@ -542,24 +636,68 @@ def _cerebro_responder(slug: str, cid: str | None, msg: str) -> dict[str, Any]:
     canal_txt = (mem_dir / "CANAL.txt").read_text(encoding="utf-8", errors="ignore") if (mem_dir / "CANAL.txt").exists() else ""
     lic_txt = (mem_dir / "LICOES.txt").read_text(encoding="utf-8", errors="ignore") if (mem_dir / "LICOES.txt").exists() else ""
 
+    # Carrega o histórico anterior da conversa selecionada para dar continuidade real ao chat
+    conv_id = (cid or "").strip() or f"C-{int(time.time())}"
+    hist_data = read_json(path, {"conversas": []})
+    conv_existente = next((c for c in hist_data.get("conversas", []) if c.get("id") == conv_id), None)
+    historico_linhas: list[str] = []
+    if conv_existente:
+        for m in (conv_existente.get("mensagens") or [])[-10:]:
+            autor = "Usuário" if m.get("autor") == "voce" else "Grande Cérebro"
+            historico_linhas.append(f"{autor}: {str(m.get('texto') or '')[:600]}")
+    historico_txt = "\n".join(historico_linhas) if historico_linhas else "(início da conversa)"
+
     if modo == "real":
+        motor_pref = cfg.get("motores", {}).get("padrao", "opencode")
+        motor = energia.escolher_motor_disponivel(motor_pref, cfg)
+        pode, motivo = energia.pode_executar(motor, 0.25, cfg)
+        if not pode:
+            raise ConflitoVila(f"Grande Cérebro pausado por energia: {motivo}")
+
+        casa_obj = operario._buscar_casa(slug) or {"slug": slug}
+        policy = operario._policy_for_role("estrategista", casa_obj, cfg=cfg)
         prompt = (
             f"Você é o Grande Cérebro estratégico do canal `{slug}`.\n"
+            f"Você está em modo somente-leitura focado apenas na memória deste canal.\n"
             f"Memória isolada deste canal:\n{canal_txt}\n{lic_txt}\n\n"
-            f"Pedido do usuário: {msg}\nResponda de forma prática com ideias de títulos, ganchos, análise de retenção/CTR e próximos passos."
+            f"Histórico recente desta conversa:\n{historico_txt}\n\n"
+            f"Novo pedido do usuário: {msg}\n"
+            "Responda de forma prática com ideias de títulos, ganchos, análise de retenção/CTR e próximos passos."
         )
         pfile = DADOS_DIR / "tarefas" / f"cerebro_{slug}_{int(time.time())}.md"
         pfile.parent.mkdir(parents=True, exist_ok=True)
         pfile.write_text(prompt, encoding="utf-8")
-        motor = cfg.get("motores", {}).get("padrao", "opencode")
+        custo = 0.0
         if motor == "codex":
-            _, reply, _ = operario.executar_codex(prompt, BASE_DIR, pfile.with_suffix(".out.txt"))
+            _, reply, custo = operario.executar_codex(
+                prompt,
+                policy["cwd"],
+                pfile.with_suffix(".out.txt"),
+                sandbox="read-only",
+                papel="estrategista",
+                extra_dirs=[],
+            )
+        elif motor == "claude":
+            _, reply, custo = operario.executar_claude(
+                pfile,
+                policy["cwd"],
+                papel="estrategista",
+                allowed_tools=policy["claude_allowed_tools"],
+                disallowed_tools=policy["claude_disallowed_tools"],
+            )
         else:
-            _, reply, _ = operario.executar_opencode(pfile, BASE_DIR)
+            _, reply, custo = operario.executar_opencode(
+                pfile,
+                policy["cwd"],
+                papel="estrategista",
+                opencode_config=policy["opencode_config_json"],
+            )
+        energia.registrar_uso(motor, slug, "estrategista", f"cerebro-{conv_id}", custo or 0.15, cfg)
         reply = reply.strip() or "Análise concluída pelo Grande Cérebro."
     else:
+        ctx_note = f" (continuando conversa com {len(historico_linhas)} msg(s) anteriores)" if historico_linhas else ""
         reply = (
-            f"**Análise do Grande Cérebro (memória isolada de `{slug}`):**\n"
+            f"**Análise do Grande Cérebro (memória isolada de `{slug}`{ctx_note}):**\n"
             f"Com base no perfil do canal e nas lições registradas:\n"
             f"1. **Diagnóstico:** Reforce os primeiros 20s com pergunta aberta + promessa clara sem entregar o final.\n"
             f"2. **3 Sugestões de Pauta:**\n"
@@ -569,7 +707,6 @@ def _cerebro_responder(slug: str, cid: str | None, msg: str) -> dict[str, Any]:
             f"3. **Próxima ação:** Clique em **Enviar tudo ao Pauteiro** ou **Pedir shorts ao Shorteiro** no topo para transformar esta conversa em produção."
         )
 
-    conv_id = cid or f"C-{int(time.time())}"
     out_conv: dict[str, Any] = {}
 
     def _mut(data: dict[str, Any]) -> dict[str, Any]:
@@ -620,9 +757,65 @@ class VilaHandler(BaseHTTPRequestHandler):
         if length <= 0:
             return {}
         raw = self.rfile.read(min(length, 2_000_000))
-        return json.loads(raw.decode("utf-8"))
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"JSON inválido: {exc.msg}") from exc
+        if not isinstance(parsed, dict):
+            raise ValueError("Corpo JSON deve ser um objeto ({...}).")
+        return parsed
+
+    def _origem_local_permitida(self, require_csrf: bool = False) -> bool:
+        """Bloqueia DNS rebinding e CSRF: aceita apenas Host/Origin loopback + token CSRF em POST."""
+        host = (self.headers.get("Host") or "").strip().lower()
+        if host:
+            hostname = host.split(":")[0].strip("[]")
+            if hostname not in ("127.0.0.1", "localhost", "::1"):
+                return False
+        sfs = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        if sfs and sfs not in ("same-origin", "same-site", "none"):
+            return False
+        origem = (self.headers.get("Origin") or "").strip()
+        if origem:
+            if origem.lower() == "null":
+                return False
+            try:
+                parsed = urllib.parse.urlparse(origem)
+            except ValueError:
+                return False
+            if parsed.scheme not in ("http", "https") or parsed.hostname not in ("127.0.0.1", "localhost", "::1"):
+                return False
+        if require_csrf:
+            tok = (self.headers.get("X-Vila-CSRF") or "").strip()
+            if not tok or not secrets.compare_digest(tok, CSRF_TOKEN):
+                return False
+        return True
+
+    def _negar_origem(self, msg: str = "Origem ou token CSRF não permitido. Use 127.0.0.1 ou localhost.") -> None:
+        """Responde 403, descarta o corpo pendente e fecha a conexão (evita poluir o keep-alive)."""
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > 0:
+                self.rfile.read(min(length, 2_000_000))
+        except (ValueError, OSError):
+            pass
+        self.close_connection = True
+        return self._send_json({"erro": msg}, 403)
+
+    def do_HEAD(self) -> None:  # noqa: N802
+        if not self._origem_local_permitida():
+            return self._negar_origem()
+        parsed = urllib.parse.urlparse(self.path)
+        qs = urllib.parse.parse_qs(parsed.query)
+        if parsed.path == "/arquivo":
+            return self._serve_channel_file(qs.get("c", [""])[0], head_only=True)
+        self.send_response(200)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def do_GET(self) -> None:  # noqa: N802
+        if not self._origem_local_permitida():
+            return self._negar_origem()
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         qs = urllib.parse.parse_qs(parsed.query)
@@ -636,8 +829,20 @@ class VilaHandler(BaseHTTPRequestHandler):
                 return self._serve_app_file("app.js", "application/javascript; charset=utf-8")
             if path == "/api/estado":
                 return self._send_json(montar_estado())
+            if path == "/api/job":
+                jid = re.sub(r"[^a-zA-Z0-9_-]", "", qs.get("id", [""])[0])
+                job = _get_job(jid)
+                if not job:
+                    return self._send_json({"erro": "Job não encontrado"}, 404)
+                return self._send_json(job)
             if path == "/api/chaves":
-                return self._send_json({"chaves": _load_env_masked()})
+                return self._send_json(
+                    {
+                        "chaves": _load_env_masked(),
+                        "caminho_env": str(external_env_path()),
+                        "env_no_repo": env_no_repositorio(),
+                    }
+                )
             if path == "/api/tarefa/progresso":
                 tid = re.sub(r"[^a-zA-Z0-9_-]", "", qs.get("id", [""])[0])
                 fila = read_json(FILA_PATH, {"tarefas": []})
@@ -722,10 +927,30 @@ class VilaHandler(BaseHTTPRequestHandler):
         except Exception as exc:
             return self._send_json({"erro": str(exc)}, 500)
 
+    def _validar_papel(self, papel: str) -> str:
+        p = (papel or "").strip()
+        cat = read_json(CATALOGO_PATH, {"funcionarios": {}})
+        if not p or p not in cat.get("funcionarios", {}):
+            raise ValueError(f"Papel inválido: '{p}'.")
+        return p
+
+    def _validar_casa_se_informada(self, slug_raw: str) -> str:
+        s = (slug_raw or "").strip()
+        if not s:
+            return ""
+        slug = safe_slug(s)
+        vila = read_json(VILA_PATH, {"casas": []})
+        if not any(c.get("slug") == slug and not c.get("arquivado") for c in vila.get("casas", [])):
+            raise ValueError(f"Casa '{slug}' não encontrada.")
+        return slug
+
     def do_POST(self) -> None:  # noqa: N802
+        if not self._origem_local_permitida(require_csrf=True):
+            return self._negar_origem()
         path = urllib.parse.urlparse(self.path).path
         try:
             body = self._read_json_body()
+            _invalidate_state_cache()
             if path == "/api/tarefa/cancelar":
                 tid = re.sub(r"[^a-zA-Z0-9_-]", "", str(body.get("id") or ""))
                 if not tid:
@@ -733,13 +958,18 @@ class VilaHandler(BaseHTTPRequestHandler):
                 return self._send_json(operario.cancelar_tarefa(tid))
 
             if path == "/api/chaves":
-                masked = _save_env_keys(body.get("chaves") or body)
-                append_mensagem("Chaves de API (.env) atualizadas com segurança.", tipo="sistema")
-                return self._send_json({"ok": True, "chaves": masked})
+                chaves_payload = body.get("chaves") if isinstance(body.get("chaves"), dict) else body
+                masked = _save_env_keys(chaves_payload)
+                append_mensagem("Chaves de API (.env externo) atualizadas com segurança.", tipo="sistema")
+                return self._send_json({"ok": True, "chaves": masked, "caminho_env": str(external_env_path())})
 
             if path == "/api/motores/testar":
-                resultados = {m: pipeline_hibrido.testar_conexao_cli(m) for m in ("opencode", "codex", "claude", "ffmpeg", "yt-dlp")}
-                return self._send_json({"ok": True, "resultados": resultados})
+                def _run_test() -> dict[str, Any]:
+                    return {"ok": True, "resultados": {m: pipeline_hibrido.testar_conexao_cli(m) for m in ("opencode", "codex", "claude", "ffmpeg", "yt-dlp")}}
+
+                if body.get("sync"):
+                    return self._send_json(_run_test())
+                return self._send_json(_start_bg_job("motores_testar", _run_test), 202)
 
             if path == "/api/pauteiro/coletar_outliers":
                 slug = safe_slug(body.get("casa") or "")
@@ -750,10 +980,25 @@ class VilaHandler(BaseHTTPRequestHandler):
                     vila = read_json(VILA_PATH, {"casas": []})
                     casa_obj = next((c for c in vila.get("casas", []) if c.get("slug") == slug), None)
                     urls = (casa_obj or {}).get("referencias") or []
-                res = pesquisador.coletar_outliers_canais(urls, slug, limite_por_canal=int(body.get("limite") or 12))
-                if res.get("ok"):
-                    append_mensagem(f"yt-dlp coletou {res['total_videos']} vídeo(s) de {res['canais_lidos']} referência(s) para {slug}.", tipo="feito", casa=slug, papel="pauteiro")
-                return self._send_json(res, 200 if res.get("ok") else 400)
+                if not urls:
+                    return self._send_json({"erro": "Cadastre ao menos 1 link de canal de referência no Pauteiro."}, 400)
+                limite = int(body.get("limite") or 12)
+
+                def _run_outliers() -> dict[str, Any]:
+                    res = pesquisador.coletar_outliers_canais(urls, slug, limite_por_canal=limite)
+                    if res.get("ok"):
+                        append_mensagem(
+                            f"yt-dlp coletou {res['total_videos']} vídeo(s) de {res['canais_lidos']} referência(s) para {slug}.",
+                            tipo="feito",
+                            casa=slug,
+                            papel="pauteiro",
+                        )
+                    return res
+
+                if body.get("sync"):
+                    res = _run_outliers()
+                    return self._send_json(res, 200 if res.get("ok") else 400)
+                return self._send_json(_start_bg_job("coletar_outliers", _run_outliers), 202)
 
             if path == "/api/narrador/amostra":
                 slug = safe_slug(body.get("casa") or "navio-teste")
@@ -764,17 +1009,15 @@ class VilaHandler(BaseHTTPRequestHandler):
                 return self._send_json(res, 200 if res.get("ok") else 400)
 
             if path == "/api/tarefa":
-                casa = (body.get("casa") or "").strip()
-                papel = (body.get("papel") or "").strip()
+                casa = self._validar_casa_se_informada(str(body.get("casa") or ""))
+                papel = self._validar_papel(str(body.get("papel") or ""))
                 instrucao = (body.get("instrucao") or "").strip()
-                if not papel:
-                    return self._send_json({"erro": "Papel obrigatório"}, 400)
                 t = operario.enfileirar_tarefa(casa, papel, instrucao, motor=body.get("motor"))
                 return self._send_json({"ok": True, "tarefa": t})
 
             if path == "/api/lote":
-                casa = (body.get("casa") or "").strip()
-                papel = (body.get("papel") or "pauteiro").strip()
+                casa = self._validar_casa_se_informada(str(body.get("casa") or ""))
+                papel = self._validar_papel(str(body.get("papel") or "pauteiro"))
                 qtd = max(1, min(30, int(body.get("quantidade") or 1)))
                 tema_base = (body.get("instrucao") or "Produzir próximo vídeo da pauta").strip()
                 criadas = [operario.enfileirar_tarefa(casa, papel, f"[Lote {i}/{qtd}] {tema_base}")["id"] for i in range(1, qtd + 1)]
@@ -821,8 +1064,8 @@ class VilaHandler(BaseHTTPRequestHandler):
                 return self._send_json({"ok": True})
 
             if path == "/api/auditor/correcao":
-                slug = safe_slug(body.get("casa") or "")
-                destino = (body.get("papel_destino") or "editor").strip()
+                slug = self._validar_casa_se_informada(str(body.get("casa") or ""))
+                destino = self._validar_papel(str(body.get("papel_destino") or "editor"))
                 texto = (body.get("texto") or "").strip()
                 if not texto:
                     return self._send_json({"erro": "Descreva a correção desejada."}, 400)
@@ -875,8 +1118,14 @@ class VilaHandler(BaseHTTPRequestHandler):
                 msg = (body.get("mensagem") or "").strip()
                 if not slug or not msg:
                     return self._send_json({"erro": "Escolha um canal e escreva sua mensagem."}, 400)
-                conv = _cerebro_responder(slug, body.get("conversa_id"), msg)
-                return self._send_json({"ok": True, "conversa": conv})
+                cid = body.get("conversa_id")
+                if body.get("sync"):
+                    conv = _cerebro_responder(slug, cid, msg)
+                    return self._send_json({"ok": True, "conversa": conv})
+                return self._send_json(
+                    _start_bg_job("cerebro_mensagem", lambda: {"ok": True, "conversa": _cerebro_responder(slug, cid, msg)}),
+                    202,
+                )
 
             if path == "/api/cerebro/acao":
                 slug = safe_slug(body.get("casa") or "")
@@ -920,8 +1169,23 @@ class VilaHandler(BaseHTTPRequestHandler):
                 elif acao == "desligar":
                     MANAGER.desligar()
                 elif acao == "rodar_uma":
-                    res = MANAGER.rodar_ciclo()
-                    return self._send_json({"ok": True, "ligado": MANAGER.ativo, "resultados": res})
+                    def _run_ciclo() -> dict[str, Any]:
+                        if not MANAGER.ativo:
+                            if not operario._acquire_queue_lock():
+                                raise ConflitoVila("Outro operário já está no comando da fila.")
+                            try:
+                                res = MANAGER.rodar_ciclo()
+                            finally:
+                                operario._release_queue_lock()
+                        else:
+                            res = MANAGER.rodar_ciclo()
+                        return {"ok": True, "ligado": MANAGER.ativo, "resultados": res}
+
+                    if body.get("sync"):
+                        return self._send_json(_run_ciclo())
+                    if not MANAGER.ativo and operario._queue_lock_held_by_other():
+                        return self._send_json({"erro": "Outro operário já está no comando da fila."}, 409)
+                    return self._send_json(_start_bg_job("operario_ciclo", _run_ciclo), 202)
                 return self._send_json({"ok": True, "ligado": MANAGER.ativo})
 
             if path == "/api/energia/calibrar":
@@ -1003,6 +1267,8 @@ class VilaHandler(BaseHTTPRequestHandler):
                 return self._send_json({"ok": True, "simular": False, "movidos": movidos})
 
             return self._send_json({"erro": "Rota POST não encontrada"}, 404)
+        except ConflitoVila as exc:
+            return self._send_json({"erro": str(exc)}, 409)
         except ValueError as exc:
             return self._send_json({"erro": str(exc)}, 400)
         except Exception as exc:
@@ -1011,19 +1277,25 @@ class VilaHandler(BaseHTTPRequestHandler):
     def _handle_consultorio(self, body: dict[str, Any]) -> None:
         acao = (body.get("acao") or "adicionar").lower()
         if acao == "adicionar":
+            papel = self._validar_papel(str(body.get("papel") or "pauteiro"))
+            casa = self._validar_casa_se_informada(str(body.get("casa") or ""))
             item = {
                 "id": f"AG-{int(time.time() * 1000)}",
-                "casa": (body.get("casa") or "").strip(),
-                "papel": (body.get("papel") or "pauteiro").strip(),
+                "casa": casa,
+                "papel": papel,
                 "instrucao": (body.get("instrucao") or "Produzir próximo vídeo da fila.").strip(),
                 "estado": "pendente",
                 "criada": now_iso(),
             }
             qtd = max(1, min(10, int(body.get("quantidade") or 1)))
-            criados = []
+            criados: list[str] = []
 
             def _add(data: dict[str, Any]) -> dict[str, Any]:
                 ags = data.setdefault("agendamentos", [])
+                pendentes = sum(1 for a in ags if a.get("estado") == "pendente")
+                if pendentes + qtd > 10:
+                    livres = max(0, 10 - pendentes)
+                    raise ValueError(f"Consultório cheio: {pendentes}/10 ocupados (restam {livres} vaga(s)).")
                 for i in range(qtd):
                     cp = dict(item)
                     cp["id"] = f"{item['id']}-{i+1}"
@@ -1095,8 +1367,15 @@ class VilaHandler(BaseHTTPRequestHandler):
             if confirm != alvo_casa["nome"] and confirm != slug:
                 return self._send_json({"erro": f"Digite exatamente '{alvo_casa['nome']}' para confirmar."}, 400)
 
+            canceladas = operario.cancelar_tarefas_da_casa(slug)
             res_trash = []
-            for p in (CANAIS_DIR / slug, MEMORIA_DIR / slug):
+            for p in (
+                CANAIS_DIR / slug,
+                MEMORIA_DIR / slug,
+                CORREIO_DIR / slug,
+                DADOS_DIR / "analise" / slug,
+                CEREBRO_DIR / f"{slug}.json",
+            ):
                 if p.exists():
                     res_trash.append(lixeira.enviar_para_lixeira(p))
 
@@ -1108,8 +1387,12 @@ class VilaHandler(BaseHTTPRequestHandler):
                 return data
 
             update_json(VILA_PATH, {"casas": []}, _arch)
-            append_mensagem(f"Demolidor enviou {alvo_casa['nome']} para a Lixeira.", tipo="sistema", casa=slug)
-            return self._send_json({"ok": True, "lixeira": res_trash})
+            append_mensagem(
+                f"Demolidor enviou {alvo_casa['nome']} para a Lixeira ({len(res_trash)} item(ns), {len(canceladas)} tarefa(s) cancelada(s)).",
+                tipo="sistema",
+                casa=slug,
+            )
+            return self._send_json({"ok": True, "lixeira": res_trash, "tarefas_canceladas": canceladas})
 
         return self._send_json({"erro": f"Ação desconhecida: {acao}"}, 400)
 
@@ -1117,9 +1400,50 @@ class VilaHandler(BaseHTTPRequestHandler):
         alvo = (APP_DIR / rel_name).resolve()
         if not is_within(alvo, [APP_DIR]) or not alvo.exists():
             return self._send_json({"erro": "Asset ausente"}, 404)
+        if rel_name == "index.html":
+            html_txt = alvo.read_text(encoding="utf-8")
+            meta_tag = f'<meta name="vila-csrf" content="{CSRF_TOKEN}">'
+            if "</head>" in html_txt:
+                html_txt = html_txt.replace("</head>", f"  {meta_tag}\n</head>", 1)
+            else:
+                html_txt = meta_tag + html_txt
+            return self._send_bytes(html_txt.encode("utf-8"), ctype)
         return self._send_bytes(alvo.read_bytes(), ctype)
 
-    def _serve_channel_file(self, rel_param: str) -> None:
+    def _stream_file_range(
+        self,
+        alvo: Path,
+        ctype: str,
+        start: int,
+        length: int,
+        status: int = 200,
+        extra: dict[str, str] | None = None,
+        head_only: bool = False,
+    ) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(length))
+        if extra:
+            for k, v in extra.items():
+                self.send_header(k, v)
+        self.end_headers()
+        if head_only or length <= 0:
+            return
+        remaining = length
+        with alvo.open("rb") as fh:
+            fh.seek(start)
+            while remaining > 0:
+                chunk = fh.read(min(65536, remaining))
+                if not chunk:
+                    break
+                try:
+                    self.wfile.write(chunk)
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    break
+                remaining -= len(chunk)
+
+    def _serve_channel_file(self, rel_param: str, head_only: bool = False) -> None:
         clean = urllib.parse.unquote(rel_param).lstrip("/\\")
         alvo = (BASE_DIR / clean).resolve()
         if not is_within(alvo, [CANAIS_DIR, CORREIO_DIR, RELATORIOS_DIR]):
@@ -1133,23 +1457,36 @@ class VilaHandler(BaseHTTPRequestHandler):
         range_hdr = self.headers.get("Range")
         if range_hdr and range_hdr.startswith("bytes="):
             spec = range_hdr[6:].split(",")[0].strip()
-            start_s, end_s = (spec.split("-", 1) + [""])[:2]
-            start = int(start_s) if start_s else 0
-            end = int(end_s) if end_s else size - 1
+            parts = spec.split("-", 1)
+            if len(parts) != 2:
+                return self._send_bytes(b"", "text/plain", 416, extra={"Content-Range": f"bytes */{size}"})
+            start_s, end_s = parts[0].strip(), parts[1].strip()
+            try:
+                if not start_s and end_s:
+                    suffix = int(end_s)
+                    if suffix <= 0:
+                        raise ValueError("suffix")
+                    start = max(0, size - suffix)
+                    end = size - 1
+                else:
+                    start = int(start_s) if start_s else 0
+                    end = int(end_s) if end_s else size - 1
+            except ValueError:
+                return self._send_bytes(b"", "text/plain", 416, extra={"Content-Range": f"bytes */{size}"})
+            if size == 0 or start < 0 or end < start or start >= size:
+                return self._send_bytes(b"", "text/plain", 416, extra={"Content-Range": f"bytes */{size}"})
             end = min(end, size - 1)
-            if start > end or start >= size:
-                return self._send_bytes(b"", "text/plain", 416)
             length = end - start + 1
-            with alvo.open("rb") as fh:
-                fh.seek(start)
-                chunk = fh.read(length)
-            return self._send_bytes(
-                chunk,
+            return self._stream_file_range(
+                alvo,
                 ctype,
-                status=HTTPStatus.PARTIAL_CONTENT,
+                start,
+                length,
+                status=int(HTTPStatus.PARTIAL_CONTENT),
                 extra={"Accept-Ranges": "bytes", "Content-Range": f"bytes {start}-{end}/{size}"},
+                head_only=head_only,
             )
-        return self._send_bytes(alvo.read_bytes(), ctype, extra={"Accept-Ranges": "bytes"})
+        return self._stream_file_range(alvo, ctype, 0, size, status=200, extra={"Accept-Ranges": "bytes"}, head_only=head_only)
 
 
 # Mantém alias para compatibilidade com scripts de teste
@@ -1157,6 +1494,7 @@ MarineFordHandler = VilaHandler
 
 
 def main() -> None:
+    carregar_env_seguro()
     cfg = read_json(CONFIG_PATH, {})
     parser = argparse.ArgumentParser(description="Servidor da Vila dos Canais")
     parser.add_argument("--port", type=int, default=int(cfg.get("porta", 4790)), help="Porta local em 127.0.0.1")
@@ -1167,6 +1505,9 @@ def main() -> None:
     if args.check:
         print(json.dumps(montar_estado(), ensure_ascii=False, indent=2)[:1200])
         return
+
+    if not operario._queue_lock_held_by_other():
+        MANAGER.recuperar_travadas()
 
     server = ThreadingHTTPServer(("127.0.0.1", args.port), VilaHandler)
     url = f"http://127.0.0.1:{args.port}"

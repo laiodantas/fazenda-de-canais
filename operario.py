@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -23,6 +24,7 @@ from storage import (
     FUNCIONARIOS_DIR,
     MEMORIA_DIR,
     RELATORIOS_DIR,
+    ambiente_seguro_agente,
     append_mensagem,
     now_iso,
     read_json,
@@ -46,6 +48,7 @@ LIMIT_PATTERNS = re.compile(
 _PROC_LOCK = threading.Lock()
 _ACTIVE_PROCS: dict[str, subprocess.Popen[str]] = {}
 _CANCELLED_IDS: set[str] = set()
+_QUEUE_LOCK_PATH = DADOS_DIR / "operario.lock"
 
 
 def resolve_cli(name: str) -> list[str] | None:
@@ -81,16 +84,96 @@ def _is_cancelled(tid: str) -> bool:
         return tid in _CANCELLED_IDS
 
 
+def _kill_process_tree(proc: subprocess.Popen[str]) -> None:
+    """Encerra o processo e todos os filhos (ffmpeg/yt-dlp) sem deixar órfãos."""
+    if proc.poll() is not None:
+        return
+    try:
+        if sys.platform == "win32":
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                capture_output=True,
+                creationflags=CREATE_NO_WINDOW,
+                timeout=15,
+            )
+        else:
+            proc.terminate()
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+
+def _pid_vivo(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        if sys.platform == "win32":
+            out = subprocess.run(
+                ["tasklist", "/FI", f"PID eq {pid}", "/NH"],
+                capture_output=True,
+                text=True,
+                creationflags=CREATE_NO_WINDOW,
+                timeout=10,
+            ).stdout
+            return str(pid) in out
+        os.kill(pid, 0)
+        return True
+    except Exception:
+        return False
+
+
+def _acquire_queue_lock() -> bool:
+    """Garante um único dono da fila entre processos. Retorna False se outro está ativo."""
+    _QUEUE_LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
+    for _ in range(2):
+        try:
+            fd = os.open(str(_QUEUE_LOCK_PATH), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.write(fd, f"{os.getpid()}:{time.time()}".encode("ascii", errors="ignore"))
+            os.close(fd)
+            return True
+        except FileExistsError:
+            try:
+                dono = int(_QUEUE_LOCK_PATH.read_text(encoding="utf-8").split(":")[0])
+            except Exception:
+                dono = 0
+            if dono == os.getpid():
+                return True
+            if dono and _pid_vivo(dono):
+                return False
+            try:
+                _QUEUE_LOCK_PATH.unlink(missing_ok=True)
+            except OSError:
+                return False
+    return False
+
+
+def _release_queue_lock() -> None:
+    try:
+        dono = int(_QUEUE_LOCK_PATH.read_text(encoding="utf-8").split(":")[0])
+        if dono == os.getpid():
+            _QUEUE_LOCK_PATH.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
+def _queue_lock_held_by_other() -> bool:
+    """True quando outro processo vivo é o dono da fila."""
+    try:
+        dono = int(_QUEUE_LOCK_PATH.read_text(encoding="utf-8").split(":")[0])
+    except Exception:
+        return False
+    return dono != os.getpid() and _pid_vivo(dono)
+
+
 def cancelar_tarefa(tid: str) -> dict[str, Any]:
     """Cancela uma tarefa na fila ou interrompe o subprocesso ativo imediatamente."""
     with _PROC_LOCK:
-        _CANCELLED_IDS.add(tid)
         proc = _ACTIVE_PROCS.get(tid)
         if proc and proc.poll() is None:
-            try:
-                proc.terminate()
-            except Exception:
-                pass
+            _CANCELLED_IDS.add(tid)
+            _kill_process_tree(proc)
 
     encontrou = False
 
@@ -112,6 +195,43 @@ def cancelar_tarefa(tid: str) -> dict[str, Any]:
     return {"ok": encontrou, "id": tid, "estado": "cancelada" if encontrou else "nao_encontrada"}
 
 
+def cancelar_tarefas_da_casa(slug: str) -> list[str]:
+    """Cancela todas as tarefas ativas ou pendentes de uma casa (usado pelo Demolidor)."""
+    canceladas: list[str] = []
+
+    def _mut(data: dict[str, Any]) -> dict[str, Any]:
+        for t in data.get("tarefas", []):
+            if t.get("casa") == slug and t.get("estado") in ("fila", "fazendo", "esperando_energia", "aguardando_aprovacao", "parcial"):
+                t["estado"] = "cancelada"
+                t["fim"] = now_iso()
+                t["resumo"] = "Casa arquivada pelo Demolidor."
+                canceladas.append(t["id"])
+        return data
+
+    update_json(FILA_PATH, {"tarefas": []}, _mut)
+    for tid in canceladas:
+        with _PROC_LOCK:
+            proc = _ACTIVE_PROCS.get(tid)
+            if proc and proc.poll() is None:
+                _CANCELLED_IDS.add(tid)
+                _kill_process_tree(proc)
+    return canceladas
+
+
+PAPEIS_QUE_RESERVAM_VIDEO = {"pauteiro", "roteirista"}
+PAPEIS_QUE_REUSAM_VIDEO = {"narrador", "designer", "editor", "auditor", "carteiro", "shorteiro", "organizador"}
+
+
+def _ultima_video_pasta_existente(casa: dict[str, Any]) -> Path | None:
+    """Retorna a última pasta de vídeo já criada no mês atual (sem criar uma nova)."""
+    base_canal = BASE_DIR / casa.get("pasta", f"canais/{casa['slug']}")
+    mes_dir = base_canal / time.strftime("%Y-%m")
+    if not mes_dir.exists():
+        return None
+    pastas = sorted((p for p in mes_dir.iterdir() if p.is_dir() and p.name.isdigit()), key=lambda p: int(p.name))
+    return pastas[-1] if pastas else None
+
+
 def _carregar_catalogo() -> dict[str, Any]:
     return read_json(CATALOGO_PATH, {"funcionarios": {}, "modelos": {}, "fluxo_video": []})
 
@@ -125,13 +245,153 @@ def _buscar_casa(slug: str) -> dict[str, Any] | None:
 
 
 def _proximo_video_pasta(casa: dict[str, Any]) -> Path:
+    """Reserva a próxima pasta de vídeo do mês (001, 002, ...) sem sobrescrever a anterior."""
     base_canal = BASE_DIR / casa.get("pasta", f"canais/{casa['slug']}")
     mes = time.strftime("%Y-%m")
-    num = casa.get("ultimo_video") or "001"
-    pasta = base_canal / mes / num
+    mes_dir = base_canal / mes
+    mes_dir.mkdir(parents=True, exist_ok=True)
+
+    numeros = [int(p.name) for p in mes_dir.iterdir() if p.is_dir() and p.name.isdigit()]
+    ultimo_mes = str(casa.get("ultimo_video_mes") or "").strip()
+    try:
+        # Só herda ultimo_video se pertencer ao mês atual (ou se legado sem ultimo_video_mes).
+        ultimo = int(str(casa.get("ultimo_video") or "0")) if (not ultimo_mes or ultimo_mes == mes) else 0
+    except ValueError:
+        ultimo = 0
+    proximo = max([ultimo, *numeros]) + 1
+    pasta = mes_dir / f"{proximo:03d}"
     for sub in ("01-Roteiro", "02-Audio", "03-Postar", "04-Material"):
         (pasta / sub).mkdir(parents=True, exist_ok=True)
+
+    casa["ultimo_video"] = f"{proximo:03d}"
+    casa["ultimo_video_mes"] = mes
+    slug = casa.get("slug")
+    if slug:
+        def _registrar(data: dict[str, Any]) -> dict[str, Any]:
+            for c in data.get("casas", []):
+                if c.get("slug") == slug:
+                    c["ultimo_video"] = f"{proximo:03d}"
+                    c["ultimo_video_mes"] = mes
+            return data
+
+        update_json(VILA_PATH, {"casas": []}, _registrar)
     return pasta
+
+
+def _policy_for_role(
+    papel: str,
+    casa: dict[str, Any] | None,
+    catalogo: dict[str, Any] | None = None,
+    cfg: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Define sandbox, diretórios permitidos e allowlist de ferramentas por papel (P0-7)."""
+    cat = catalogo if catalogo is not None else _carregar_catalogo()
+    papel_info = cat.get("funcionarios", {}).get(papel, {})
+    ferramentas = list(papel_info.get("ferramentas") or ["Read", "Grep", "Glob"])
+    ferramentas_set = {f.strip().lower() for f in ferramentas}
+
+    casa_slug = (casa or {}).get("slug", "")
+    if papel == "estrategista" and casa_slug:
+        cwd = MEMORIA_DIR / casa_slug
+        add_dirs: list[Path] = []
+        codex_sandbox = "read-only"
+    elif casa_slug:
+        cwd = BASE_DIR / casa.get("pasta", f"canais/{casa_slug}")
+        add_dirs = [MEMORIA_DIR / casa_slug]
+        if papel == "carteiro":
+            add_dirs.append(CORREIO_DIR / casa_slug)
+        codex_sandbox = "workspace-write"
+    else:
+        cwd = RELATORIOS_DIR
+        add_dirs = [MEMORIA_DIR] if papel in ("bibliotecario", "pedreiro") else []
+        codex_sandbox = "workspace-write"
+
+    # Override de sandbox vindo do config (nunca permite danger-full-access)
+    if cfg and codex_sandbox != "read-only":
+        req_sb = str(cfg.get("motores", {}).get("disponiveis", {}).get("codex", {}).get("sandbox", "workspace-write"))
+        if req_sb in ("read-only", "workspace-write"):
+            codex_sandbox = req_sb
+
+    cwd.mkdir(parents=True, exist_ok=True)
+    for d in add_dirs:
+        d.mkdir(parents=True, exist_ok=True)
+
+    # Regras de permissão OpenCode (mesmo com --auto, o que está em "deny" nunca é aprovado)
+    pode_edit = ("write" in ferramentas_set or "edit" in ferramentas_set) and codex_sandbox != "read-only"
+    pode_bash = "bash" in ferramentas_set and codex_sandbox != "read-only"
+    pode_web = ("webfetch" in ferramentas_set or "websearch" in ferramentas_set)
+
+    opencode_perm: dict[str, Any] = {
+        "external_directory": "deny",
+        "read": {
+            "*": "allow",
+            "*.env": "deny",
+            "*.env.*": "deny",
+            "**/.env": "deny",
+            "**/.env.*": "deny",
+            "*.env.example": "allow",
+            "**/.env.example": "allow",
+            "*.env.exemplo": "allow",
+            "**/.env.exemplo": "allow",
+        },
+        "edit": (
+            {
+                "*": "allow",
+                "*.env": "deny",
+                "*.env.*": "deny",
+                "**/.env": "deny",
+                "**/.env.*": "deny",
+                "vila.py": "deny",
+                "operario.py": "deny",
+                "energia.py": "deny",
+                "storage.py": "deny",
+                "pesquisador.py": "deny",
+                "pipeline_hibrido.py": "deny",
+                "lixeira.py": "deny",
+                "doctor.py": "deny",
+                "opencode.json": "deny",
+                "config.json": "deny",
+                "app/**": "deny",
+                "dados/**": "deny",
+            }
+            if pode_edit
+            else "deny"
+        ),
+        "bash": (
+            {
+                "*": "allow",
+                "* .env*": "deny",
+                "*.env*": "deny",
+                "*rm -rf*": "deny",
+                "*Remove-Item*-Recurse*": "deny",
+                "*del /s*": "deny",
+                "*rmdir /s*": "deny",
+            }
+            if pode_bash
+            else "deny"
+        ),
+        "webfetch": "allow" if pode_web else "deny",
+        "websearch": "allow" if pode_web else "deny",
+    }
+
+    disallowed_claude: list[str] = []
+    if not pode_bash:
+        disallowed_claude.append("Bash")
+    if not pode_edit:
+        disallowed_claude.extend(["Write", "Edit"])
+    if not pode_web:
+        disallowed_claude.extend(["WebFetch", "WebSearch"])
+
+    return {
+        "papel": papel,
+        "cwd": cwd,
+        "add_dirs": add_dirs,
+        "codex_sandbox": codex_sandbox,
+        "ferramentas": ferramentas,
+        "opencode_config_json": json.dumps({"permission": opencode_perm}, ensure_ascii=False),
+        "claude_allowed_tools": [f for f in ferramentas if f not in disallowed_claude],
+        "claude_disallowed_tools": disallowed_claude,
+    }
 
 
 def montar_prompt(tarefa: dict[str, Any], casa: dict[str, Any] | None) -> tuple[Path, str]:
@@ -207,9 +467,9 @@ def montar_prompt(tarefa: dict[str, Any], casa: dict[str, Any] | None) -> tuple[
 
 
 def parse_relatorio(texto: str) -> dict[str, Any]:
-    """Extrai o bloco estruturado === RELATORIO VILA === ... === FIM === (incluindo nota e devolver_para)."""
-    m = re.search(r"===\s*RELATORIO VILA\s*===(.*?)===\s*FIM\s*===", texto, re.DOTALL | re.IGNORECASE)
-    if not m:
+    """Extrai o ÚLTIMO bloco estruturado === RELATORIO VILA === ... === FIM === (incluindo nota e devolver_para)."""
+    matches = list(re.finditer(r"===\s*RELATORIO VILA\s*===(.*?)===\s*FIM\s*===", texto, re.DOTALL | re.IGNORECASE))
+    if not matches:
         resumo = texto.strip().splitlines()[-1][:280] if texto.strip() else "Saída sem bloco RELATORIO VILA."
         return {
             "encontrado": False,
@@ -221,7 +481,7 @@ def parse_relatorio(texto: str) -> dict[str, Any]:
             "nota": None,
             "devolver_para": "",
         }
-    block = m.group(1)
+    block = matches[-1].group(1)
     fields: dict[str, str] = {}
     for line in block.splitlines():
         if ":" in line:
@@ -253,11 +513,19 @@ def parse_relatorio(texto: str) -> dict[str, Any]:
     }
 
 
-def _run_streaming_proc(tid: str, cmd: list[str], cwd: Path, stdin_text: str | None = None, timeout: int = 900) -> tuple[int, str]:
-    """Executa subprocesso registrando saída incremental no .live.log e suportando cancelamento."""
+def _run_streaming_proc(
+    tid: str,
+    cmd: list[str],
+    cwd: Path,
+    stdin_text: str | None = None,
+    timeout: int = 900,
+    env: dict[str, str] | None = None,
+) -> tuple[int, str]:
+    """Executa subprocesso com log incremental, watchdog de tempo, env isolado e kill da árvore."""
     proc = subprocess.Popen(
         cmd,
         cwd=str(cwd),
+        env=env,
         stdin=subprocess.PIPE if stdin_text is not None else None,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -269,8 +537,20 @@ def _run_streaming_proc(tid: str, cmd: list[str], cwd: Path, stdin_text: str | N
     with _PROC_LOCK:
         _ACTIVE_PROCS[tid] = proc
 
+    expirou = threading.Event()
+
+    def _watchdog() -> None:
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            expirou.set()
+            _append_live_log(tid, f"Tempo limite de {timeout}s atingido; encerrando processos filhos.")
+            _kill_process_tree(proc)
+
+    watchdog = threading.Thread(target=_watchdog, name=f"watchdog-{tid}", daemon=True)
+    watchdog.start()
+
     lines: list[str] = []
-    t0 = time.monotonic()
     try:
         if stdin_text is not None and proc.stdin:
             proc.stdin.write(stdin_text)
@@ -281,16 +561,18 @@ def _run_streaming_proc(tid: str, cmd: list[str], cwd: Path, stdin_text: str | N
             if line.strip():
                 _append_live_log(tid, line.strip()[:300])
             if _is_cancelled(tid):
-                proc.terminate()
+                _kill_process_tree(proc)
                 break
-            if time.monotonic() - t0 > timeout:
-                proc.terminate()
-                _append_live_log(tid, "Tempo limite atingido.")
+            if expirou.is_set():
                 break
-        proc.wait(timeout=10)
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            _kill_process_tree(proc)
     finally:
         with _PROC_LOCK:
             _ACTIVE_PROCS.pop(tid, None)
+    watchdog.join(timeout=0.2)
     return int(proc.returncode or 0), "".join(lines)
 
 
@@ -315,15 +597,24 @@ def _extract_opencode_text(stdout: str) -> str:
     return "\n".join(texts).strip() if texts else stdout
 
 
-def executar_opencode(prompt_file: Path, cwd: Path, modelo: str = "", tid: str = "op") -> tuple[int, str, float]:
+def executar_opencode(
+    prompt_file: Path,
+    cwd: Path,
+    modelo: str = "",
+    tid: str = "op",
+    papel: str = "",
+    opencode_config: str = "",
+) -> tuple[int, str, float]:
     prefix = resolve_cli("opencode")
     if not prefix:
         return 127, "CLI `opencode` não encontrado no PATH.", 0.0
+    cfg_json = opencode_config or _policy_for_role(papel or "pauteiro", None)["opencode_config_json"]
     cmd = prefix + ["run", "--format", "json", "--auto", "--archived", "-f", str(prompt_file)]
     if modelo:
         cmd.extend(["-m", modelo])
     cmd.append("Leia o arquivo anexado com todas as regras e execute a tarefa. Finalize com o bloco === RELATORIO VILA === ... === FIM ===.")
-    code, raw = _run_streaming_proc(tid, cmd, cwd)
+    env = ambiente_seguro_agente(papel, {"OPENCODE_CONFIG_CONTENT": cfg_json})
+    code, raw = _run_streaming_proc(tid, cmd, cwd, env=env)
     return code, (_extract_opencode_text(raw) or raw), 0.0
 
 
@@ -334,32 +625,51 @@ def executar_codex(
     modelo: str = "",
     sandbox: str = "workspace-write",
     tid: str = "cx",
+    papel: str = "",
+    extra_dirs: list[Path] | None = None,
 ) -> tuple[int, str, float]:
     prefix = resolve_cli("codex")
     if not prefix:
         return 127, "CLI `codex` não encontrado no PATH.", 0.0
+    safe_sandbox = sandbox if sandbox in ("read-only", "workspace-write") else "workspace-write"
     cmd = prefix + [
         "exec",
         "--skip-git-repo-check",
         "--ephemeral",
         "-C",
         str(cwd),
-        "--add-dir",
-        str(BASE_DIR),
         "-s",
-        sandbox,
+        safe_sandbox,
         "-o",
         str(out_file),
     ]
+    for d in (extra_dirs or []):
+        # Nunca conceder escrita na raiz inteira do projeto (onde ficam engine e eventuais segredos)
+        try:
+            if d.resolve() == BASE_DIR.resolve():
+                continue
+        except OSError:
+            continue
+        cmd.extend(["--add-dir", str(d)])
     if modelo:
         cmd.extend(["-m", modelo])
     cmd.append("-")
-    code, raw = _run_streaming_proc(tid, cmd, cwd, stdin_text=prompt_body)
+    env = ambiente_seguro_agente(papel)
+    code, raw = _run_streaming_proc(tid, cmd, cwd, stdin_text=prompt_body, env=env)
     final_msg = out_file.read_text(encoding="utf-8") if out_file.exists() else ""
     return code, (final_msg or raw), 0.0
 
 
-def executar_claude(prompt_file: Path, cwd: Path, modelo: str = "", max_usd: float = 3.0, tid: str = "cl") -> tuple[int, str, float]:
+def executar_claude(
+    prompt_file: Path,
+    cwd: Path,
+    modelo: str = "",
+    max_usd: float = 3.0,
+    tid: str = "cl",
+    papel: str = "",
+    allowed_tools: list[str] | None = None,
+    disallowed_tools: list[str] | None = None,
+) -> tuple[int, str, float]:
     prefix = resolve_cli("claude")
     if not prefix:
         return 127, "CLI `claude` não encontrado no PATH.", 0.0
@@ -374,9 +684,14 @@ def executar_claude(prompt_file: Path, cwd: Path, modelo: str = "", max_usd: flo
         "--max-budget-usd",
         str(max_usd),
     ]
+    if allowed_tools:
+        cmd.extend(["--allowedTools", ",".join(allowed_tools)])
+    if disallowed_tools:
+        cmd.extend(["--disallowedTools", ",".join(disallowed_tools)])
     if modelo:
         cmd.extend(["--model", modelo])
-    code, raw = _run_streaming_proc(tid, cmd, cwd)
+    env = ambiente_seguro_agente(papel)
+    code, raw = _run_streaming_proc(tid, cmd, cwd, env=env)
     custo = 0.0
     texts: list[str] = []
     for line in raw.splitlines():
@@ -429,7 +744,12 @@ def executar_simulacao(tarefa: dict[str, Any], casa: dict[str, Any] | None) -> t
 
     casa_slug = tarefa.get("casa") or "geral"
     canal_dir = BASE_DIR / (casa.get("pasta", f"canais/{casa_slug}") if casa else f"canais/{casa_slug}")
-    video_pasta = BASE_DIR / (tarefa.get("video_pasta") or f"canais/{casa_slug}/{time.strftime('%Y-%m')}/001")
+    if tarefa.get("video_pasta"):
+        video_pasta = BASE_DIR / tarefa["video_pasta"]
+    elif casa:
+        video_pasta = _proximo_video_pasta(casa)
+    else:
+        video_pasta = BASE_DIR / f"canais/{casa_slug}/{time.strftime('%Y-%m')}/001"
     for sub in ("01-Roteiro", "02-Audio", "03-Postar", "04-Material"):
         (video_pasta / sub).mkdir(parents=True, exist_ok=True)
 
@@ -611,7 +931,14 @@ def enfileirar_tarefa(
         casa_obj = _buscar_casa(casa) if casa else None
         vp = video_pasta
         if not vp and casa_obj:
-            vp = str(_proximo_video_pasta(casa_obj).relative_to(BASE_DIR))
+            if papel in PAPEIS_QUE_RESERVAM_VIDEO:
+                vp = str(_proximo_video_pasta(casa_obj).relative_to(BASE_DIR))
+            elif papel in PAPEIS_QUE_REUSAM_VIDEO:
+                existente = _ultima_video_pasta_existente(casa_obj)
+                if existente is not None:
+                    vp = str(existente.relative_to(BASE_DIR))
+                else:
+                    vp = str(_proximo_video_pasta(casa_obj).relative_to(BASE_DIR))
 
         item = {
             "id": tid,
@@ -655,11 +982,18 @@ def disparar_proximos_apos_conclusao(tarefa: dict[str, Any], prox: str) -> None:
     papel = tarefa["papel"]
     vp = tarefa.get("video_pasta")
     tent = int(tarefa.get("tentativa_auditoria", 0))
+    prox = (prox or "").strip().lower()
 
     if papel == "roteirista" and casa_slug:
-        enfileirar_tarefa(casa_slug, "narrador", f"Narrar roteiro aprovado ({tarefa['id']}).", pai=tarefa["id"], video_pasta=vp, tentativa_auditoria=tent)
-        enfileirar_tarefa(casa_slug, "designer", f"Criar thumbnail para o roteiro ({tarefa['id']}).", pai=tarefa["id"], video_pasta=vp, tentativa_auditoria=tent)
-        return
+        if prox in ("dono", "nenhum"):
+            return
+        if prox in ("narrador", "", "roteirista"):
+            enfileirar_tarefa(casa_slug, "narrador", f"Narrar roteiro aprovado ({tarefa['id']}).", pai=tarefa["id"], video_pasta=vp, tentativa_auditoria=tent)
+            enfileirar_tarefa(casa_slug, "designer", f"Criar thumbnail para o roteiro ({tarefa['id']}).", pai=tarefa["id"], video_pasta=vp, tentativa_auditoria=tent)
+            return
+        if prox == "designer":
+            enfileirar_tarefa(casa_slug, "designer", f"Criar thumbnail para o roteiro ({tarefa['id']}).", pai=tarefa["id"], video_pasta=vp, tentativa_auditoria=tent)
+            return
 
     if prox in catalogo.get("funcionarios", {}):
         enfileirar_tarefa(
@@ -670,6 +1004,27 @@ def disparar_proximos_apos_conclusao(tarefa: dict[str, Any], prox: str) -> None:
             video_pasta=vp,
             tentativa_auditoria=tent,
         )
+
+
+def _processar_com_seguranca(tarefa: dict[str, Any]) -> dict[str, Any]:
+    """Garante que uma exceção inesperada não deixe a tarefa presa em 'fazendo'."""
+    tid = tarefa.get("id", "")
+    try:
+        return processar_tarefa(tarefa)
+    except Exception as exc:
+        _append_live_log(tid, f"Erro inesperado: {exc}")
+
+        def _falhar(data: dict[str, Any]) -> dict[str, Any]:
+            for t in data.get("tarefas", []):
+                if t.get("id") == tid:
+                    t["estado"] = "falhou"
+                    t["fim"] = now_iso()
+                    t["resumo"] = f"Erro inesperado: {exc}"[:300]
+            return data
+
+        update_json(FILA_PATH, {"tarefas": []}, _falhar)
+        append_mensagem(f"Falha inesperada em {tid}: {exc}", tipo="erro", casa=tarefa.get("casa", ""), papel=tarefa.get("papel", ""))
+        return {"id": tid, "estado": "falhou", "resumo": f"Erro inesperado: {exc}"}
 
 
 def processar_tarefa(tarefa: dict[str, Any]) -> dict[str, Any]:
@@ -686,22 +1041,29 @@ def processar_tarefa(tarefa: dict[str, Any]) -> dict[str, Any]:
     casa = _buscar_casa(casa_slug) if casa_slug else None
     modo = cfg.get("motores", {}).get("modo_execucao", "simulacao")
     hibrido = bool(cfg.get("pipeline_hibrido", True))
+    # Tarefas antigas ou papéis de vídeo sem pasta recebem pasta apropriada antes de montar o prompt.
+    if casa and not tarefa.get("video_pasta"):
+        if papel in PAPEIS_QUE_RESERVAM_VIDEO:
+            tarefa["video_pasta"] = str(_proximo_video_pasta(casa).relative_to(BASE_DIR))
+        elif papel in PAPEIS_QUE_REUSAM_VIDEO:
+            existente = _ultima_video_pasta_existente(casa)
+            tarefa["video_pasta"] = str((existente or _proximo_video_pasta(casa)).relative_to(BASE_DIR))
     preferido = tarefa.get("motor") or papel_info.get("motor") or cfg.get("motores", {}).get("padrao", "opencode")
     motor = energia.escolher_motor_disponivel(preferido, cfg)
 
-    cwd = (BASE_DIR / casa.get("pasta", f"canais/{casa_slug}")) if casa else BASE_DIR
-    cwd.mkdir(parents=True, exist_ok=True)
+    policy = _policy_for_role(papel, casa, catalogo, cfg)
+    cwd = policy["cwd"]
     prompt_file, prompt_body = montar_prompt(tarefa, casa)
     out_file = TAREFAS_DIR / f"{tid}_out.txt"
 
-    _append_live_log(tid, f"Iniciando {papel} (modo={modo}, motor={motor})...")
+    _append_live_log(tid, f"Iniciando {papel} (modo={modo}, motor={motor}, sandbox={policy['codex_sandbox']})...")
 
     if modo == "simulacao":
         code, raw_text, custo = executar_simulacao(tarefa, casa)
         motor_usado = f"{motor} (simulação)"
     elif hibrido and papel == "narrador" and casa and (casa.get("tts_motor") or "edge-tts").lower() in ("edge", "edge-tts"):
         _append_live_log(tid, "Executando Pipeline Híbrido (Edge TTS local, 0 tokens)...")
-        vp = BASE_DIR / (tarefa.get("video_pasta") or f"canais/{casa_slug}/{time.strftime('%Y-%m')}/001")
+        vp = BASE_DIR / tarefa["video_pasta"] if tarefa.get("video_pasta") else (_proximo_video_pasta(casa) if casa else BASE_DIR / f"canais/{casa_slug}/{time.strftime('%Y-%m')}/001")
         hres = pipeline_hibrido.narrar_roteiro_hibrido(vp, casa.get("tts_motor", "edge-tts"), casa.get("tts_voz", "pt-BR-AntonioNeural"))
         if hres["ok"]:
             code, custo, motor_usado = 0, 0.0, "hibrido_python (edge-tts)"
@@ -722,11 +1084,36 @@ def processar_tarefa(tarefa: dict[str, Any]) -> dict[str, Any]:
         m_cfg = motores_cfg.get(motor, {})
         modelo = m_cfg.get("modelo") or catalogo.get("modelos", {}).get(motor, {}).get(papel_info.get("modelo", "producao"), "")
         if motor == "opencode":
-            code, raw_text, custo = executar_opencode(prompt_file, cwd, modelo=modelo, tid=tid)
+            code, raw_text, custo = executar_opencode(
+                prompt_file,
+                cwd,
+                modelo=modelo,
+                tid=tid,
+                papel=papel,
+                opencode_config=policy["opencode_config_json"],
+            )
         elif motor == "codex":
-            code, raw_text, custo = executar_codex(prompt_body, cwd, out_file, modelo=modelo, sandbox=m_cfg.get("sandbox", "workspace-write"), tid=tid)
+            code, raw_text, custo = executar_codex(
+                prompt_body,
+                cwd,
+                out_file,
+                modelo=modelo,
+                sandbox=policy["codex_sandbox"],
+                tid=tid,
+                papel=papel,
+                extra_dirs=policy["add_dirs"],
+            )
         elif motor == "claude":
-            code, raw_text, custo = executar_claude(prompt_file, cwd, modelo=modelo, max_usd=float(papel_info.get("max_usd", 3.0)), tid=tid)
+            code, raw_text, custo = executar_claude(
+                prompt_file,
+                cwd,
+                modelo=modelo,
+                max_usd=float(papel_info.get("max_usd", 3.0)),
+                tid=tid,
+                papel=papel,
+                allowed_tools=policy["claude_allowed_tools"],
+                disallowed_tools=policy["claude_disallowed_tools"],
+            )
         else:
             code, raw_text, custo = 1, f"Motor desconhecido: {motor}", 0.0
         motor_usado = motor
@@ -739,9 +1126,25 @@ def processar_tarefa(tarefa: dict[str, Any]) -> dict[str, Any]:
                 r_cfg = motores_cfg.get(reserva, {})
                 r_mod = r_cfg.get("modelo") or ""
                 if reserva == "codex":
-                    code, raw_text, custo = executar_codex(prompt_body, cwd, out_file, modelo=r_mod, sandbox=r_cfg.get("sandbox", "workspace-write"), tid=tid)
+                    code, raw_text, custo = executar_codex(
+                        prompt_body,
+                        cwd,
+                        out_file,
+                        modelo=r_mod,
+                        sandbox=policy["codex_sandbox"],
+                        tid=tid,
+                        papel=papel,
+                        extra_dirs=policy["add_dirs"],
+                    )
                 elif reserva == "opencode":
-                    code, raw_text, custo = executar_opencode(prompt_file, cwd, modelo=r_mod, tid=tid)
+                    code, raw_text, custo = executar_opencode(
+                        prompt_file,
+                        cwd,
+                        modelo=r_mod,
+                        tid=tid,
+                        papel=papel,
+                        opencode_config=policy["opencode_config_json"],
+                    )
                 motor_usado = reserva
 
     if _is_cancelled(tid):
@@ -821,6 +1224,8 @@ def processar_tarefa(tarefa: dict[str, Any]) -> dict[str, Any]:
                 t["pergunta"] = parsed["pergunta"]
                 t["nota"] = parsed["nota"]
                 t["motor_usado"] = motor_usado
+                if tarefa.get("video_pasta"):
+                    t["video_pasta"] = tarefa["video_pasta"]
         return data
 
     update_json(FILA_PATH, {"tarefas": []}, _finish)
@@ -834,6 +1239,8 @@ def processar_tarefa(tarefa: dict[str, Any]) -> dict[str, Any]:
         append_mensagem(f"Falha em {papel_info.get('nome', papel)} ({casa_slug}): {parsed['resumo']}", tipo="erro", casa=casa_slug, papel=papel)
     elif novo_estado == "esperando_energia":
         append_mensagem(f"{tid} aguardando energia.", tipo="energia", casa=casa_slug, papel=papel)
+    elif novo_estado == "parcial":
+        append_mensagem(f"{papel_info.get('nome', papel)} entregou parcial ({casa_slug or 'Vila'}); pipeline pausado para sua decisão.", tipo="aviso", casa=casa_slug, papel=papel)
     else:
         append_mensagem(f"{papel_info.get('nome', papel)} concluiu ({casa_slug or 'Vila'}): {parsed['resumo']}", tipo="feito", casa=casa_slug, papel=papel)
         disparar_proximos_apos_conclusao(tarefa, parsed["proximo"])
@@ -878,12 +1285,13 @@ def _despachar_consultorio_se_livre() -> None:
 
 
 class OperarioManager:
-    def __init__(self) -> None:
+    def __init__(self, auto_recover: bool = False) -> None:
         self._lock = threading.Lock()
         self._running = False
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
-        self.recuperar_travadas()
+        if auto_recover and not _queue_lock_held_by_other():
+            self.recuperar_travadas()
 
     def recuperar_travadas(self) -> int:
         count = 0
@@ -909,11 +1317,18 @@ class OperarioManager:
         with self._lock:
             if self._running:
                 return True
+            if self._thread and self._thread.is_alive():
+                append_mensagem("O ciclo anterior ainda está finalizando; aguarde antes de religar.", tipo="aviso")
+                return False
+            if not _acquire_queue_lock():
+                append_mensagem("Outro operário já está no comando da fila. Feche o outro processo primeiro.", tipo="erro")
+                return False
+            self.recuperar_travadas()
             self._running = True
             self._stop_event.clear()
             self._thread = threading.Thread(target=self._loop, name="OperarioVila", daemon=True)
             self._thread.start()
-            append_mensagem("Operário da Vila LIGADO.", tipo="sistema")
+            append_mensagem("Operário da Vila LIGADO (dono único da fila).", tipo="sistema")
             return True
 
     def desligar(self) -> bool:
@@ -926,12 +1341,17 @@ class OperarioManager:
             return False
 
     def _loop(self) -> None:
-        while not self._stop_event.is_set():
-            try:
-                self.rodar_ciclo()
-            except Exception as exc:
-                append_mensagem(f"Erro no ciclo do operário: {exc}", tipo="erro")
-            self._stop_event.wait(2.5)
+        try:
+            while not self._stop_event.is_set():
+                try:
+                    self.rodar_ciclo()
+                except Exception as exc:
+                    append_mensagem(f"Erro no ciclo do operário: {exc}", tipo="erro")
+                self._stop_event.wait(2.5)
+        finally:
+            with self._lock:
+                self._running = False
+            _release_queue_lock()
 
     def rodar_ciclo(self) -> list[dict[str, Any]]:
         _despachar_consultorio_se_livre()
@@ -989,7 +1409,7 @@ class OperarioManager:
 
         resultados: list[dict[str, Any]] = []
         with ThreadPoolExecutor(max_workers=len(selecionadas)) as pool:
-            for res in pool.map(processar_tarefa, selecionadas):
+            for res in pool.map(_processar_com_seguranca, selecionadas):
                 resultados.append(res)
         return resultados
 
@@ -1002,15 +1422,27 @@ def main() -> None:
 
     mgr = OperarioManager()
     if args.once:
-        print(json.dumps(mgr.rodar_ciclo(), ensure_ascii=False, indent=2))
+        if not _acquire_queue_lock():
+            print("Outro operário já está no comando da fila. Feche-o antes de rodar --once.")
+            return
+        try:
+            mgr.recuperar_travadas()
+            print(json.dumps(mgr.rodar_ciclo(), ensure_ascii=False, indent=2))
+        finally:
+            _release_queue_lock()
         return
     if args.loop:
-        mgr.ligar()
+        if not mgr.ligar():
+            print("Outro operário já está no comando da fila. Feche-o antes de rodar --loop.")
+            return
         try:
             while True:
                 time.sleep(1.0)
         except KeyboardInterrupt:
             mgr.desligar()
+            deadline = time.time() + 30
+            while time.time() < deadline and mgr._thread and mgr._thread.is_alive():
+                time.sleep(0.2)
         return
     parser.print_help()
 

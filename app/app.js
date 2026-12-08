@@ -14,6 +14,55 @@ const ROLE_META = {
   auditor: { nome: "Auditor", cor: "#f87171", pill: "#dc2626" },
 };
 
+const ZOOM_STEPS = [0.4, 0.5, 0.6, 0.75, 1, 1.25, 1.5, 2];
+const SKIN_TONES = ["#f6d3b3", "#e8b98f", "#d09a6a", "#a66b3f", "#7c4a26"];
+const HAIR_COLORS = ["#2b1b12", "#4a2c17", "#111827", "#5b3a1e", "#8a5a2b", "#3f3f46"];
+const STATE_META = {
+  fazendo: { label: "trabalhando", balloon: "", color: "#38bdf8" },
+  aguardando_aprovacao: { label: "seu OK", balloon: "!", color: "#f59e0b" },
+  fila: { label: "na fila", balloon: "…", color: "#64748b" },
+  esperando_energia: { label: "sem energia", balloon: "…", color: "#f59e0b" },
+  falhou: { label: "falhou", balloon: "✖", color: "#ef4444" },
+  parcial: { label: "revisar", balloon: "…", color: "#f97316" },
+  ocioso: { label: "livre", balloon: "", color: "#22c55e" },
+  dormindo: { label: "dormindo", balloon: "zZ", color: "#64748b" },
+  pausado: { label: "pausado", balloon: "zZ", color: "#475569" },
+};
+
+function hashStr(text) {
+  let h = 2166136261;
+  const s = String(text || "");
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function pickTextColor(hex) {
+  const m = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(String(hex || ""));
+  if (!m) return "#ffffff";
+  const canais = [m[1], m[2], m[3]].map((v) => {
+    const c = parseInt(v, 16) / 255;
+    return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  });
+  const lum = 0.2126 * canais[0] + 0.7152 * canais[1] + 0.0722 * canais[2];
+  return lum > 0.3 ? "#0f172a" : "#ffffff";
+}
+
+function stateMeta(status) {
+  return STATE_META[status] || STATE_META.ocioso;
+}
+
+function civicStatus(papel, fallback) {
+  const tasks = (estado?.fila || []).filter((t) => t.papel === papel);
+  const last = tasks[tasks.length - 1];
+  if (last && ["fazendo", "aguardando_aprovacao", "fila", "esperando_energia", "falhou", "parcial"].includes(last.estado)) {
+    return last.estado;
+  }
+  return fallback || "ocioso";
+}
+
 let estado = null;
 let cam = { x: 20, y: 20, scale: 0.72 };
 let isDragging = false;
@@ -23,12 +72,16 @@ let currentDrawer = null;
 let activeBrainCasa = "";
 let activeBrainConvId = "";
 let lightsOff = false;
+let nightManual = false;
 let lastApprovalCount = 0;
 let audioCtx = null;
 let liveLogTimer = null;
 let deliveries = [];
 let seenDeliverIds = new Set();
+let firstStateLoad = true;
 let pendingCleanTarget = null;
+let refreshing = false;
+const approvalsInFlight = new Set();
 
 const cars = [
   { row: 0, x: 120, speed: 1.15, color: "#3b82f6", truck: false },
@@ -67,9 +120,12 @@ function showToast(message, tipo = "info") {
   if (!box) return;
   const el = document.createElement("div");
   el.className = `toast ${tipo}`;
+  el.setAttribute("role", tipo === "err" ? "alert" : "status");
   el.textContent = message;
+  el.addEventListener("click", () => el.remove());
   box.appendChild(el);
-  setTimeout(() => el.remove(), 4200);
+  const ms = tipo === "err" ? 9000 : tipo === "warn" ? 6500 : 4200;
+  setTimeout(() => el.remove(), ms);
 }
 
 function playBell() {
@@ -92,28 +148,131 @@ function playBell() {
   } catch (_) {}
 }
 
-async function apiGet(url) {
-  const r = await fetch(url, { cache: "no-store" });
-  const d = await r.json();
-  if (!r.ok) throw new Error(d.erro || `Erro HTTP ${r.status}`);
-  return d;
+async function readApiResponse(r) {
+  const text = await r.text();
+  let data = {};
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch (_) {
+      data = { erro: text.slice(0, 300) };
+    }
+  }
+  if (!r.ok) throw new Error(data.erro || `Erro HTTP ${r.status}`);
+  return data;
 }
 
-async function apiPost(url, body) {
-  const r = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body || {}),
-  });
-  const d = await r.json();
-  if (!r.ok) throw new Error(d.erro || `Erro HTTP ${r.status}`);
-  return d;
+async function apiGet(url) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 20000);
+  try {
+    const r = await fetch(url, { cache: "no-store", signal: ctrl.signal });
+    return await readApiResponse(r);
+  } catch (e) {
+    if (e.name === "AbortError") throw new Error("O servidor demorou demais para responder.");
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function getCsrfToken() {
+  const meta = document.querySelector('meta[name="vila-csrf"]');
+  return (meta && meta.getAttribute("content")) || estado?.csrf_token || "";
+}
+
+async function waitBgJob(jobId, maxWaitMs = 900000) {
+  const deadline = Date.now() + maxWaitMs;
+  while (Date.now() < deadline) {
+    await new Promise((res) => setTimeout(res, 650));
+    const job = await apiGet(`/api/job?id=${encodeURIComponent(jobId)}`);
+    if (job.estado === "concluido") {
+      const res = job.resultado || {};
+      if (res && res.ok === false && res.erro) throw new Error(res.erro);
+      return res;
+    }
+    if (job.estado === "erro") {
+      throw new Error(job.erro || "Erro ao executar operação em segundo plano.");
+    }
+  }
+  throw new Error("A operação em segundo plano demorou demais.");
+}
+
+async function apiPost(url, body, timeoutMs = 45000) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const headers = { "Content-Type": "application/json" };
+    const csrf = getCsrfToken();
+    if (csrf) headers["X-Vila-CSRF"] = csrf;
+    const r = await fetch(url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body || {}),
+      signal: ctrl.signal,
+    });
+    const data = await readApiResponse(r);
+    if (r.status === 202 && data?.assincrono && data?.job_id) {
+      clearTimeout(timer);
+      return await waitBgJob(data.job_id);
+    }
+    return data;
+  } catch (e) {
+    if (e.name === "AbortError") throw new Error("A operação demorou demais. Verifique o operário e tente de novo.");
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function withBusy(btn, fn, busyLabel) {
+  const el = typeof btn === "string" ? $(btn) : btn;
+  if (!el) return fn();
+  if (el.dataset.busy === "1") return;
+  el.dataset.busy = "1";
+  const old = el.textContent;
+  el.disabled = true;
+  el.style.opacity = ".6";
+  if (busyLabel) el.textContent = busyLabel;
+  try {
+    return await fn();
+  } finally {
+    el.disabled = false;
+    el.style.opacity = "";
+    el.textContent = old;
+    delete el.dataset.busy;
+  }
 }
 
 /* ==================== Camera Pan & Zoom ==================== */
 function applyCamera() {
   const g = $("#world-transform");
   if (g) g.setAttribute("transform", `translate(${cam.x.toFixed(1)}, ${cam.y.toFixed(1)}) scale(${cam.scale.toFixed(3)})`);
+  const far = cam.scale < 0.55;
+  document.body.classList.toggle("zoom-far", far);
+  const zl = $("#zoom-label");
+  if (zl) zl.textContent = `${Math.round(cam.scale * 100)}%`;
+}
+
+function focusHouse(slug) {
+  const idx = (estado?.casas || []).findIndex((c) => c.slug === slug);
+  if (idx < 0) return;
+  cam.scale = Math.max(cam.scale, 0.75);
+  focusWorldPoint(40 + (idx % 3) * (HOUSE_W + HOUSE_GAP) + HOUSE_W / 2, ROW_START_Y + Math.floor(idx / 3) * ROW_STEP_Y + HOUSE_H / 2);
+}
+
+function isNightHour() {
+  const h = new Date().getHours();
+  return h >= 19 || h < 6;
+}
+
+function applyNight(on) {
+  lightsOff = Boolean(on);
+  document.body.classList.toggle("night-mode", lightsOff);
+  const ov = $("#night-overlay");
+  if (ov) ov.classList.toggle("hidden", !lightsOff);
+  const btn = $("#btn-luzes");
+  if (btn) btn.textContent = lightsOff ? "☀ Dia" : "🌙 Noite";
 }
 
 function fitToScreen() {
@@ -144,224 +303,916 @@ function focusWorldPoint(wx, wy) {
 }
 
 /* ==================== Pixel Sprite Helpers ==================== */
-function svgPixelNpc(x, y, shirtColor, hatColor, status, label, pillColor) {
-  const working = status === "fazendo";
-  const sleeping = status === "dormindo" || status === "ocioso";
+function svgRoleAccessory(role) {
+  switch (role) {
+    case "narrador":
+      return `<path d="M -6 -25 Q 0 -31 6 -25" fill="none" stroke="#0f172a" stroke-width="1.6"/>
+        <rect x="-8" y="-24" width="2" height="5" rx="1" fill="#0f172a"/>
+        <rect x="6" y="-24" width="2" height="5" rx="1" fill="#0f172a"/>
+        <path d="M 6 -19 q 4 0 4 3" fill="none" stroke="#0f172a" stroke-width="1.2"/>
+        <circle cx="10" cy="-15.5" r="1.6" fill="#ef4444"/>`;
+    case "auditor":
+    case "analista":
+      return `<rect x="-5" y="-24" width="4" height="3.4" fill="none" stroke="#0f172a" stroke-width="1"/>
+        <rect x="1" y="-24" width="4" height="3.4" fill="none" stroke="#0f172a" stroke-width="1"/>
+        <rect x="-1" y="-23" width="2" height="1" fill="#0f172a"/>
+        <rect x="5" y="-11" width="5" height="1.5" fill="#78350f"/>`;
+    case "designer":
+      return `<path d="M -7 -27 Q 0 -32 7 -27 L 6 -25 L -6 -25 Z" fill="#f472b6" stroke="#9d174d" stroke-width=".8"/>
+        <rect x="7" y="-24" width="1.5" height="6" fill="#fbbf24" transform="rotate(18 7 -24)"/>`;
+    case "pauteiro":
+      return `<rect x="-11" y="-15" width="6" height="8" rx="1" fill="#f5deb3" stroke="#78350f" stroke-width=".8"/>
+        <rect x="-10" y="-13" width="4" height="1" fill="#78350f"/>
+        <rect x="-10" y="-11" width="4" height="1" fill="#78350f"/>
+        <rect x="-10" y="-9" width="3" height="1" fill="#78350f"/>`;
+    case "roteirista":
+      return `<rect x="5" y="-15" width="6" height="5" rx=".5" fill="#f8fafc" stroke="#334155" stroke-width=".8"/>
+        <rect x="6" y="-14" width="4" height="1" fill="#94a3b8"/>
+        <path d="M 9 -17 l 3 -4" stroke="#f59e0b" stroke-width="1.2"/>
+        <path d="M 12 -21 l 1.6 1.6 l -2 1" fill="#fbbf24"/>`;
+    case "editor":
+      return `<rect x="-8" y="-25" width="3" height="7" rx="1" fill="#0f172a"/>
+        <rect x="5" y="-25" width="3" height="7" rx="1" fill="#0f172a"/>
+        <path d="M -6 -25 Q 0 -30 6 -25" fill="none" stroke="#0f172a" stroke-width="1.6"/>
+        <rect x="-10" y="-12" width="7" height="5" fill="#0f172a" stroke="#e2e8f0" stroke-width=".7"/>
+        <rect x="-9" y="-11" width="5" height="1" fill="#e2e8f0"/>`;
+    case "cacador":
+      return `<rect x="-9" y="-27" width="18" height="2.4" rx="1" fill="#a16207" stroke="#713f12" stroke-width=".6"/>
+        <rect x="-5" y="-30" width="10" height="4" rx="1" fill="#ca8a04"/>
+        <rect x="-5" y="-23" width="4" height="2" fill="#0f172a"/>
+        <rect x="1" y="-23" width="4" height="2" fill="#0f172a"/>`;
+    case "viabilidade":
+      return `<rect x="5" y="-15" width="7" height="9" rx="1" fill="#e2e8f0" stroke="#334155" stroke-width=".8"/>
+        <rect x="6" y="-14" width="5" height="2" fill="#0f172a"/>
+        <rect x="6" y="-10" width="1.5" height="1.5" fill="#334155"/>
+        <rect x="9" y="-10" width="1.5" height="1.5" fill="#334155"/>
+        <rect x="6" y="-7" width="1.5" height="1.5" fill="#16a34a"/>
+        <rect x="9" y="-7" width="1.5" height="1.5" fill="#334155"/>`;
+    case "carteiro":
+      return `<rect x="-7" y="-27" width="14" height="2.6" rx="1" fill="#1d4ed8"/>
+        <rect x="-5" y="-29.5" width="10" height="2.6" fill="#1d4ed8"/>
+        <path d="M -6 -15 L 5 -8" stroke="#78350f" stroke-width="1.4"/>
+        <rect x="4" y="-9" width="7" height="7" rx="1" fill="#92400e" stroke="#451a03" stroke-width=".8"/>`;
+    case "pedreiro":
+      return `<path d="M -7 -26 Q 0 -33 7 -26 Z" fill="#facc15" stroke="#a16207" stroke-width=".8"/>
+        <rect x="-8" y="-26" width="16" height="2.2" rx="1" fill="#facc15" stroke="#a16207" stroke-width=".8"/>`;
+    case "demolidor":
+      return `<path d="M -7 -26 Q 0 -33 7 -26 Z" fill="#ef4444" stroke="#991b1b" stroke-width=".8"/>
+        <rect x="-8" y="-26" width="16" height="2.2" rx="1" fill="#ef4444" stroke="#991b1b" stroke-width=".8"/>
+        <rect x="6" y="-13" width="1.6" height="8" fill="#78350f"/>
+        <rect x="5" y="-15" width="4" height="3" rx=".5" fill="#94a3b8" stroke="#475569" stroke-width=".5"/>`;
+    case "shorteiro":
+      return `<rect x="6" y="-15" width="4" height="7" rx=".8" fill="#0f172a" stroke="#e2e8f0" stroke-width=".5"/>
+        <rect x="7" y="-14" width="2" height="4" fill="#38bdf8"/>`;
+    case "organizador":
+      return `<rect x="-11" y="-15" width="6" height="8" rx=".5" fill="#14b8a6" stroke="#0f766e" stroke-width=".8"/>
+        <rect x="-10" y="-13" width="4" height="1" fill="#ffffff"/>
+        <rect x="-10" y="-11" width="4" height="1" fill="#ffffff"/>
+        <rect x="-10" y="-9" width="3" height="1" fill="#ffffff"/>`;
+    case "medico":
+      return `<rect x="-6" y="-17" width="12" height="10" rx="1" fill="#f8fafc" stroke="#94a3b8" stroke-width=".6"/>
+        <rect x="-1" y="-15" width="2" height="6" fill="#dc2626"/>
+        <rect x="-3" y="-13" width="6" height="2" fill="#dc2626"/>
+        <path d="M -5 -17 q 0 5 5 5 q 5 0 5 -5" fill="none" stroke="#334155" stroke-width=".8"/>`;
+    default:
+      return "";
+  }
+}
+
+function svgBalloon(status, x, y) {
+  const meta = stateMeta(status);
+  if (!meta.balloon) return "";
+  const ball = status === "aguardando_aprovacao" || status === "parcial" ? "balloon-wait" : status === "falhou" ? "balloon-fail" : "balloon-idle";
+  const fontSize = meta.balloon === "zZ" ? 7.5 : 10;
   return `
-    <g transform="translate(${x}, ${y})">
-      <g class="${working ? "npc-active" : ""}">
-        <rect x="-7" y="2" width="14" height="12" rx="2" fill="${esc(shirtColor)}" stroke="#0f172a" stroke-width="1.2"/>
-        <rect x="-5" y="-8" width="10" height="10" rx="2" fill="#fde68a" stroke="#0f172a" stroke-width="1.2"/>
-        <rect x="-6" y="-11" width="12" height="4" rx="1" fill="${esc(hatColor)}"/>
-        <rect x="-3" y="-4" width="2" height="2" fill="#0f172a"/>
-        <rect x="1" y="-4" width="2" height="2" fill="#0f172a"/>
-        ${sleeping ? '<text x="10" y="-8" font-size="9" font-weight="700" fill="#e2e8f0">z z</text>' : ""}
-      </g>
-      ${
-        label
-          ? `<rect x="-26" y="16" width="52" height="13" rx="6" fill="${esc(pillColor || "#334155")}" stroke="#0f172a" stroke-width="1"/>
-             <text x="0" y="25.5" text-anchor="middle" font-size="8.5" font-weight="700" fill="#ffffff">${esc(label)}</text>`
-          : ""
-      }
+    <g class="state-balloon ${ball}" transform="translate(${x}, ${y - 37})">
+      <rect x="-9" y="-14" width="18" height="15" rx="4" fill="${meta.color}" stroke="#0f172a" stroke-width="1"/>
+      <path d="M -3 1 L 0 5 L 3 1" fill="${meta.color}" stroke="#0f172a" stroke-width="1" stroke-linejoin="round"/>
+      <text x="0" y="-2.5" text-anchor="middle" font-size="${fontSize}" font-weight="900" fill="${pickTextColor(meta.color)}">${esc(meta.balloon)}</text>
     </g>`;
 }
 
-function svgPixelTree(x, y) {
+function svgPixelNpc(x, y, opts) {
+  const o = opts || {};
+  const status = o.status || "ocioso";
+  const role = o.role || "";
+  const seed = o.seed || role || "npc";
+  const h = hashStr(seed);
+  const skin = o.skin || SKIN_TONES[h % SKIN_TONES.length];
+  const hair = HAIR_COLORS[(h >> 3) % HAIR_COLORS.length];
+  const hairStyle = (h >> 6) % 4;
+  const shirt = o.shirt || "#64748b";
+  const hat = o.hat || "#334155";
+  const sleeping = status === "dormindo" || status === "pausado";
+  const typing = status === "fazendo";
+  const waiting = status === "aguardando_aprovacao";
+  const failed = status === "falhou";
+  const animClass = sleeping ? "npc-sleep" : typing ? "npc-type" : waiting ? "npc-wave" : failed ? "npc-fail" : "npc-breathe";
+  const delay = (-(h % 900) / 1000).toFixed(2);
+  const pants = "#334155";
+  const stroke = "#0f172a";
+
+  const hairTop = [
+    `<rect x="-6" y="-28" width="12" height="4" rx="1" fill="${hair}"/>`,
+    `<rect x="-6" y="-28" width="12" height="4" rx="1" fill="${hair}"/><rect x="-6" y="-24" width="3" height="5" fill="${hair}"/>`,
+    `<rect x="-6" y="-28" width="12" height="4" rx="1" fill="${hair}"/><circle cx="0" cy="-30.5" r="3" fill="${hair}"/>`,
+    `<rect x="-5" y="-28" width="10" height="4" rx="1" fill="${hair}"/>`,
+  ][hairStyle];
+  const hairBack =
+    hairStyle === 3
+      ? `<rect x="-7" y="-27" width="14" height="11" rx="3" fill="${hair}"/>`
+      : "";
+
+  let arms = `
+    <rect x="-8" y="-16" width="3" height="8" rx="1" fill="${skin}"/>
+    <rect x="5" y="-16" width="3" height="8" rx="1" fill="${skin}"/>`;
+  if (typing) {
+    arms = `
+      <rect x="-8" y="-15" width="5" height="2.6" rx="1" fill="${skin}" class="arm arm-l"/>
+      <rect x="3" y="-15" width="5" height="2.6" rx="1" fill="${skin}" class="arm arm-r"/>`;
+  } else if (waiting) {
+    arms = `
+      <rect x="-8" y="-16" width="3" height="7" rx="1" fill="${skin}"/>
+      <g class="arm arm-wave"><rect x="5" y="-23" width="3" height="8" rx="1" fill="${skin}"/><rect x="5" y="-25" width="3" height="3" rx="1" fill="${skin}"/></g>`;
+  } else if (failed) {
+    arms = `
+      <rect x="-8" y="-16" width="3" height="7" rx="1" fill="${skin}"/>
+      <rect x="5" y="-25" width="3" height="9" rx="1" fill="${skin}"/>
+      <rect x="2" y="-25" width="4" height="3" rx="1" fill="${skin}"/>`;
+  } else if (sleeping) {
+    arms = `
+      <rect x="-9" y="-13" width="5" height="3" rx="1" fill="${skin}"/>
+      <rect x="4" y="-13" width="5" height="3" rx="1" fill="${skin}"/>`;
+  }
+
+  const eyes = sleeping
+    ? `<rect x="-4" y="-23" width="3" height="1" fill="${stroke}"/><rect x="1" y="-23" width="3" height="1" fill="${stroke}"/>`
+    : `<rect x="-4" y="-23" width="2" height="2" fill="${stroke}"/><rect x="2" y="-23" width="2" height="2" fill="${stroke}"/>`;
+
+  return `
+    <g transform="translate(${x}, ${y}) scale(1.12)">
+      <g class="npc-sprite ${animClass}" style="animation-delay:${delay}s">
+      <ellipse cx="0" cy="0.5" rx="9" ry="2.4" fill="rgba(0,0,0,0.18)"/>
+      <rect x="-5" y="-7" width="4" height="7" fill="${pants}" stroke="${stroke}" stroke-width=".7"/>
+      <rect x="1" y="-7" width="4" height="7" fill="${pants}" stroke="${stroke}" stroke-width=".7"/>
+      <rect x="-5" y="-2" width="4" height="2" rx="1" fill="#1f2937"/>
+      <rect x="1" y="-2" width="4" height="2" rx="1" fill="#1f2937"/>
+      ${hairBack}
+      <rect x="-6" y="-17" width="12" height="10" rx="2" fill="${esc(shirt)}" stroke="${stroke}" stroke-width="1"/>
+      <rect x="-2" y="-17" width="4" height="2" fill="rgba(255,255,255,.25)"/>
+      <rect x="-1" y="-15" width="2" height="5" fill="${esc(hat)}" opacity=".8"/>
+      ${arms}
+      <rect x="-5" y="-27" width="10" height="10" rx="2" fill="${skin}" stroke="${stroke}" stroke-width="1"/>
+      ${hairTop}
+      ${eyes}
+      <rect x="-1.5" y="-19.5" width="3" height="1" rx=".5" fill="#9a5b3b" opacity=".7"/>
+        ${svgRoleAccessory(role)}
+      </g>
+    </g>`;
+}
+
+function svgPixelTree(x, y, variant) {
+  const s = 0.86 + ((variant || 0) % 3) * 0.07;
+  const copa = ["#2e7d32", "#2f7a35", "#357f39"][(variant || 0) % 3];
+  return `
+    <g transform="translate(${x}, ${y}) scale(${s})">
+      <rect x="-3" y="2" width="6" height="14" fill="#6b3f21" stroke="#451a03" stroke-width="1"/>
+      <rect x="-12" y="-12" width="24" height="18" rx="3" fill="${copa}" stroke="#1b5e20" stroke-width="1.2"/>
+      <rect x="-8" y="-19" width="16" height="10" rx="2" fill="#43a047"/>
+      <rect x="-4" y="-16" width="4" height="4" fill="#66bb6a"/>
+      <rect x="3" y="-8" width="3" height="3" fill="#81c784" opacity=".8"/>
+    </g>`;
+}
+
+function svgBush(x, y, variant) {
   return `
     <g transform="translate(${x}, ${y})">
-      <rect x="-4" y="6" width="8" height="14" fill="#78350f"/>
-      <rect x="-15" y="-14" width="30" height="22" rx="4" fill="#2e7d32" stroke="#1b5e20" stroke-width="1.5"/>
-      <rect x="-10" y="-22" width="20" height="12" rx="3" fill="#43a047"/>
+      <rect x="-7" y="-5" width="14" height="7" rx="3" fill="${variant % 2 ? "#3f8f3a" : "#469132"}" stroke="#245a20" stroke-width="1"/>
+      <rect x="-4" y="-8" width="8" height="4" rx="2" fill="#4fa347"/>
+    </g>`;
+}
+
+function svgLamp(x, y) {
+  return `
+    <g transform="translate(${x}, ${y})">
+      <circle cx="0" cy="-23" r="13" fill="#fde047" opacity=".22" class="lamp-glow"/>
+      <rect x="-1" y="-18" width="2" height="18" fill="#334155"/>
+      <rect x="-4" y="-25" width="8" height="7" rx="1" fill="#fbbf24" stroke="#78350f" stroke-width="1"/>
+      <rect x="-3" y="-24" width="6" height="5" fill="#fef08a" class="lamp-core"/>
     </g>`;
 }
 
 function svgBench(x, y) {
   return `
     <g transform="translate(${x}, ${y})">
-      <rect x="-14" y="4" width="28" height="5" fill="#92400e" stroke="#451a03" stroke-width="1"/>
-      <rect x="-12" y="9" width="4" height="6" fill="#451a03"/>
-      <rect x="8" y="9" width="4" height="6" fill="#451a03"/>
+      <rect x="-14" y="2" width="28" height="4" fill="#92400e" stroke="#451a03" stroke-width="1"/>
+      <rect x="-14" y="-2" width="28" height="3" fill="#a16207" stroke="#451a03" stroke-width=".8"/>
+      <rect x="-11" y="6" width="3" height="5" fill="#451a03"/>
+      <rect x="8" y="6" width="3" height="5" fill="#451a03"/>
     </g>`;
 }
 
 /* ==================== Render Village SVG ==================== */
+let roadsSig = "";
+
+function computeRoadYs(numHouseRows) {
+  const ys = [258];
+  for (let r = 0; r < numHouseRows; r++) {
+    ys.push(ROW_START_Y + (r + 1) * HOUSE_H + r * 102 + 12);
+  }
+  return ys;
+}
+
 function renderRoadsAndTrees(numHouseRows) {
   const roads = $("#roads-layer");
   const trees = $("#trees-layer");
   if (!roads || !trees) return;
+  const sig = `rows:${numHouseRows}`;
+  if (sig === roadsSig) return;
+  roadsSig = sig;
 
-  const roadYs = [258];
-  for (let r = 0; r < numHouseRows; r++) {
-    roadYs.push(ROW_START_Y + (r + 1) * HOUSE_H + r * 102 + 12);
-  }
+  const roadYs = computeRoadYs(numHouseRows);
+  const crossX = [282, 791, 1300];
 
-  roads.innerHTML = roadYs
-    .map(
-      (ry) => `
-      <g>
-        <rect x="20" y="${ry - 6}" width="1600" height="52" fill="#94a3b8"/>
-        <rect x="20" y="${ry}" width="1600" height="40" fill="#2f3542"/>
-        <line x1="20" y1="${ry + 20}" x2="1620" y2="${ry + 20}" stroke="#e2e8f0" stroke-width="3" stroke-dasharray="18 16" opacity="0.75"/>
-      </g>`
-    )
+  const roadsHtml = roadYs
+    .map((ry, ri) => {
+      const faixas = crossX
+        .map((cx) => {
+          const stripes = Array.from({ length: 5 }, (_, i) => {
+            const x = cx - 20 + i * 9;
+            return `<rect x="${x}" y="${ry + 4}" width="5" height="32" fill="#e2e8f0" opacity=".82"/>`;
+          }).join("");
+          return ri === 0 ? stripes : stripes;
+        })
+        .join("");
+      const lampX = [];
+      for (let x = 110; x <= 1540; x += 240) lampX.push(x);
+      const lamps = lampX
+        .map((x, i) => `${svgLamp(x, ry + 56)}${i % 2 === 0 ? svgBush(x + 52, ry + 50, i) : ""}`)
+        .join("");
+      return `
+        <g>
+          <rect x="20" y="${ry - 8}" width="1600" height="56" fill="#b6c2cf"/>
+          <rect x="20" y="${ry}" width="1600" height="40" fill="#343b49"/>
+          <rect x="20" y="${ry}" width="1600" height="3" fill="#4b5563"/>
+          <line x1="20" y1="${ry + 20}" x2="1620" y2="${ry + 20}" stroke="#f8fafc" stroke-width="2.5" stroke-dasharray="18 16" opacity=".65"/>
+          ${faixas}
+          ${lamps}
+        </g>`;
+    })
     .join("");
 
   let treeHtml = "";
-  roadYs.forEach((ry) => {
-    const py = ry + 54;
-    for (let x = 70; x <= 1560; x += 130) {
-      treeHtml += svgPixelTree(x, py);
-      if (x + 60 <= 1560) treeHtml += svgBench(x + 60, py + 6);
+  roadYs.forEach((ry, ri) => {
+    const base = ry + 70;
+    for (let x = 120; x <= 1540; x += 190) {
+      const seed = hashStr(`tree-${ri}-${x}`);
+      treeHtml += svgPixelTree(x + (seed % 25), base, seed);
+      if (seed % 4 === 0 && x + 70 < 1540) treeHtml += svgBench(x + 74, base + 4);
     }
   });
+  for (let r = 0; r < numHouseRows; r++) {
+    const yy = ROW_START_Y + r * ROW_STEP_Y + 170;
+    treeHtml += svgPixelTree(18, yy, 1);
+    treeHtml += svgPixelTree(1621, yy + 20, 2);
+  }
   trees.innerHTML = treeHtml;
+  roads.innerHTML = roadsHtml;
+}
+
+let civicSig = "";
+
+function svgCivicNpc(x, y, role, status, label, shirt, hat, pill, seed) {
+  const w = Math.max(46, String(label || "").length * 5.4 + 12);
+  return `
+    <g class="civic-npc">
+      ${svgPixelNpc(x, y, { role, status, shirt, hat, seed })}
+      ${svgBalloon(status, x, y)}
+      <g class="civic-label" transform="translate(${x}, ${y + 7})">
+        <rect x="${(-w / 2).toFixed(1)}" y="0" width="${w.toFixed(1)}" height="11" rx="5" fill="${esc(pill)}" stroke="#0f172a" stroke-width=".8"/>
+        <text x="0" y="8" text-anchor="middle" font-size="8.5" font-weight="700" fill="#ffffff">${esc(label)}</text>
+      </g>
+    </g>`;
+}
+
+function svgBed(x, y, occupied) {
+  return `
+    <g transform="translate(${x}, ${y})">
+      <rect x="0" y="3" width="24" height="12" rx="2" fill="#f8fafc" stroke="#94a3b8" stroke-width="1"/>
+      <rect x="1" y="10" width="22" height="4" rx="1" fill="${occupied ? "#fca5a5" : "#cbd5e1"}"/>
+      <rect x="2" y="5" width="6" height="4" rx="1" fill="#e2e8f0" stroke="#cbd5e1" stroke-width=".5"/>
+      ${
+        occupied
+          ? `<circle cx="17" cy="8" r="3" fill="#fde68a" stroke="#92400e" stroke-width=".6"/><rect x="14" y="11" width="7" height="3.5" fill="#ef4444"/>`
+          : `<rect x="14" y="10" width="7" height="3" fill="#e2e8f0"/>`
+      }
+    </g>`;
+}
+
+function svgCalendar(x, y) {
+  const hoje = new Date();
+  const ano = hoje.getFullYear();
+  const mes = hoje.getMonth();
+  const dias = new Date(ano, mes + 1, 0).getDate();
+  const primeiro = new Date(ano, mes, 1).getDay();
+  const nomes = ["JAN", "FEV", "MAR", "ABR", "MAI", "JUN", "JUL", "AGO", "SET", "OUT", "NOV", "DEZ"];
+  let cells = "";
+  for (let i = 0; i < 28; i++) {
+    const dia = i - primeiro + 1;
+    const valido = dia >= 1 && dia <= dias;
+    const cx = x + 4 + (i % 7) * 14;
+    const cy = y + 20 + Math.floor(i / 7) * 11;
+    const ehHoje = valido && dia === hoje.getDate();
+    cells += `<rect x="${cx}" y="${cy}" width="11" height="8" rx="1" fill="${ehHoje ? "#14b8a6" : valido ? "#e2e8f0" : "#f1f5f9"}" stroke="${ehHoje ? "#0f766e" : "#cbd5e1"}" stroke-width=".5"/>`;
+    if (valido && dias <= 28) cells += `<text x="${cx + 5.5}" y="${cy + 6}" text-anchor="middle" font-size="5" fill="${ehHoje ? "#ffffff" : "#334155"}">${dia}</text>`;
+  }
+  return `
+    <g>
+      <rect x="${x}" y="${y}" width="105" height="66" rx="3" fill="#ffffff" stroke="#475569"/>
+      <rect x="${x}" y="${y}" width="105" height="16" fill="#ef4444"/>
+      <text x="${x + 52}" y="${y + 11}" text-anchor="middle" font-size="9" font-weight="800" fill="#ffffff">${nomes[mes]} ${ano}</text>
+      ${cells}
+      ${dias > 28 ? `<text x="${x + 52}" y="${y + 62}" text-anchor="middle" font-size="5.5" fill="#64748b">${hoje.getDate()}/${mes + 1}</text>` : ""}
+    </g>`;
 }
 
 function renderCivicRow() {
   const layer = $("#civic-layer");
   if (!layer || !estado) return;
-  const en = estado.energia?.motores || {};
+  const en = estado.energia || {};
+  const motores = en.motores || {};
   const padrao = estado.config?.motores?.padrao || "opencode";
-  const mInfo = en[padrao] || { label: padrao, pct_semana: 0 };
+  const mInfo = motores[padrao] || { label: padrao, pct_semana: 0 };
+  const pctSemana = Number(mInfo.pct_semana || 0);
+  const livre = Math.max(0, 100 - pctSemana);
   const pacotesProntos = (estado.correio || []).filter((p) => !p.postado).length;
   const totalRegs = estado.servidor?.total_registros || 0;
   const cons = estado.consultorio || { ocupados: 0, capacidade: 10 };
+  const trabalhando = estado.kpis?.trabalhando || 0;
+  const resetDia = en.reset_dia || "domingo";
+  const resetHora = en.reset_hora || "21:00";
 
-  let slotsHtml = "";
-  for (let i = 0; i < 10; i++) {
+  const civicTaskSig = (estado.fila || [])
+    .filter((t) => ["cacador", "viabilidade", "pedreiro", "analista", "demolidor", "shorteiro", "carteiro", "organizador"].includes(t.papel))
+    .map((t) => `${t.papel}:${t.estado}`)
+    .join(",");
+  const sig = [totalRegs, pacotesProntos, cons.ocupados, cons.capacidade, mInfo.label, pctSemana, resetDia, resetHora, civicTaskSig, new Date().toDateString()].join("|");
+  if (sig === civicSig) return;
+  civicSig = sig;
+
+  const bedsHtml = Array.from({ length: 10 }, (_, i) => {
     const col = i % 5;
     const row = Math.floor(i / 5);
-    const filled = i < cons.ocupados;
-    slotsHtml += `<rect x="${1212 + col * 24}" y="${96 + row * 18}" width="20" height="14" rx="2" fill="${filled ? "#475569" : "#ffffff"}" stroke="#64748b" stroke-width="1.2"/>`;
-  }
+    return svgBed(1198 + col * 28.5, 84 + row * 21, i < cons.ocupados);
+  }).join("");
 
-  let battHtml = "";
-  const segsOn = Math.max(1, Math.round(((100 - mInfo.pct_semana) / 100) * 8));
-  for (let i = 0; i < 8; i++) {
+  const pacotesVisiveis = Math.min(8, pacotesProntos);
+  const caixasHtml = Array.from({ length: 8 }, (_, i) => {
+    const col = i % 4;
+    const row = Math.floor(i / 4);
+    const cheia = i < pacotesVisiveis;
+    return `<g transform="translate(${626 + col * 48}, ${72 + row * 21})">
+      <rect x="0" y="0" width="42" height="16" rx="1.5" fill="${cheia ? "#b45309" : "#cbd5e1"}" stroke="${cheia ? "#78350f" : "#94a3b8"}" stroke-width="1"/>
+      ${cheia ? `<rect x="0" y="6" width="42" height="3" fill="#f59e0b" opacity=".55"/><rect x="19" y="0" width="4" height="16" fill="#fde68a" opacity=".8"/><rect x="4" y="10" width="10" height="4" fill="#fef3c7" opacity=".9"/>` : ""}
+    </g>`;
+  }).join("");
+
+  const segsOn = Math.max(0, Math.min(8, Math.round((livre / 100) * 8)));
+  const battHtml = Array.from({ length: 8 }, (_, i) => {
     const on = 7 - i < segsOn;
-    battHtml += `<rect x="408" y="${174 + i * 8}" width="22" height="6" rx="1" fill="${on ? "#22c55e" : "#1e293b"}"/>`;
-  }
+    const cor = livre > 50 ? "#22c55e" : livre > 20 ? "#f59e0b" : "#ef4444";
+    return `<rect x="408" y="${174 + i * 8}" width="22" height="6" rx="1" fill="${on ? cor : "#1e293b"}"/>`;
+  }).join("");
+
+  const turbinaAtiva = pctSemana < 99.5;
+  const ledAtivo = trabalhando > 0;
 
   layer.innerHTML = `
-    <g class="clickable-node" data-civic="laboratorio">
+    <g class="clickable-node" data-civic="laboratorio" tabindex="0" role="button" aria-label="Laboratório de pesquisa">
       <rect x="40" y="40" width="340" height="205" fill="url(#wood-floor)" stroke="#0f172a" stroke-width="3"/>
-      <rect x="40" y="40" width="340" height="26" fill="#2563eb"/>
+      <rect x="40" y="40" width="340" height="26" fill="#1e40af"/>
+      <rect x="40" y="40" width="340" height="4" fill="#3b82f6" opacity=".6"/>
       <text x="52" y="57" fill="#ffffff" font-size="12" font-weight="800">LABORATÓRIO DE PESQUISA</text>
-      <rect x="43" y="66" width="334" height="46" fill="#cbd5e1"/>
-      <rect x="52" y="72" width="120" height="34" rx="2" fill="#0f172a"/>
-      <rect x="60" y="84" width="10" height="16" fill="#2dd4bf"/>
-      <rect x="76" y="78" width="10" height="22" fill="#38bdf8"/>
-      <rect x="92" y="88" width="10" height="12" fill="#2dd4bf"/>
-      <rect x="108" y="75" width="10" height="25" fill="#34d399"/>
-      <rect x="124" y="82" width="10" height="18" fill="#38bdf8"/>
-      <rect x="260" y="72" width="32" height="34" fill="#fef08a" stroke="#475569"/>
-      <rect x="298" y="72" width="32" height="34" fill="#fca5a5" stroke="#475569"/>
-      <rect x="336" y="72" width="32" height="34" fill="#93c5fd" stroke="#475569"/>
-      <g class="clickable-node" data-civic="cacador">
-        <rect x="66" y="138" width="56" height="24" rx="2" fill="#78350f" stroke="#451a03" stroke-width="1.5"/>
-        <rect x="82" y="128" width="24" height="14" fill="#1e293b"/>
-        ${svgPixelNpc(94, 156, "#38bdf8", "#0284c7", "ocioso", "Caçador", "#0284c7")}
-      </g>
-      <g class="clickable-node" data-civic="cerebro">
+      <path d="M 182 40 A 30 18 0 0 1 238 40" fill="#1e3a8a" stroke="#0f172a" stroke-width="2"/>
+      <rect x="209" y="14" width="3" height="20" fill="#94a3b8"/>
+      <circle cx="210.5" cy="12" r="3" fill="#ef4444" class="led led-a"/>
+      <rect x="43" y="70" width="334" height="40" fill="#cbd5e1"/>
+      <rect x="52" y="76" width="120" height="28" rx="2" fill="#0f172a"/>
+      <rect x="60" y="88" width="9" height="13" fill="#2dd4bf"/>
+      <rect x="75" y="82" width="9" height="19" fill="#38bdf8"/>
+      <rect x="90" y="92" width="9" height="9" fill="#2dd4bf"/>
+      <rect x="105" y="79" width="9" height="22" fill="#34d399"/>
+      <rect x="120" y="86" width="9" height="15" fill="#38bdf8"/>
+      <rect x="135" y="83" width="9" height="18" fill="#a78bfa"/>
+      <rect x="150" y="90" width="9" height="11" fill="#f472b6"/>
+      <rect x="258" y="76" width="34" height="28" fill="#fef08a" stroke="#475569"/>
+      <rect x="298" y="76" width="34" height="28" fill="#fca5a5" stroke="#475569"/>
+      <rect x="338" y="76" width="34" height="28" fill="#93c5fd" stroke="#475569"/>
+      <rect x="56" y="142" width="58" height="11" rx="1" fill="#8b5a2b" stroke="#4a2c17" stroke-width="1"/>
+      <rect x="78" y="124" width="22" height="18" rx="2" fill="#0f172a" stroke="#334155"/>
+      <rect x="81" y="127" width="16" height="12" fill="#1e3a8a" class="screen-work"/>
+      <rect x="308" y="142" width="58" height="11" rx="1" fill="#8b5a2b" stroke="#4a2c17" stroke-width="1"/>
+      <rect x="330" y="124" width="22" height="18" rx="2" fill="#0f172a" stroke="#334155"/>
+      <rect x="333" y="127" width="16" height="12" fill="#14532d"/>
+      ${svgCivicNpc(94, 190, "cacador", civicStatus("cacador"), "Caçador", "#38bdf8", "#0284c7", "#0284c7", "cacador")}
+      ${svgCivicNpc(324, 190, "viabilidade", civicStatus("viabilidade"), "Viabilidade", "#22c55e", "#15803d", "#15803d", "viabilidade")}
+      <g class="clickable-node" data-civic="cerebro" tabindex="0" role="button" aria-label="Abrir Grande Cérebro">
         <rect x="180" y="150" width="60" height="42" rx="4" fill="#334155" stroke="#0f172a" stroke-width="2"/>
         <rect x="190" y="136" width="40" height="26" rx="8" fill="#0f172a" stroke="#38bdf8" stroke-width="1.5"/>
         <ellipse cx="210" cy="149" rx="13" ry="9" fill="#f472b6"/>
         <circle cx="205" cy="147" r="3" fill="#fbcfe8"/>
-        <rect x="196" y="114" width="28" height="16" rx="6" fill="#ffffff" stroke="#0f172a"/>
-        <text x="210" y="125" text-anchor="middle" font-size="11" font-weight="800" fill="#0f172a">...</text>
-        <text x="210" y="206" text-anchor="middle" font-size="9.5" font-weight="700" fill="#0f172a">clique para conversar</text>
+        <rect x="196" y="116" width="28" height="14" rx="6" fill="#ffffff" stroke="#0f172a"/>
+        <text x="210" y="126" text-anchor="middle" font-size="10" font-weight="800" fill="#0f172a">...</text>
+        <text x="210" y="208" text-anchor="middle" font-size="9" font-weight="700" fill="#0f172a">clique para conversar</text>
       </g>
-      <g class="clickable-node" data-civic="viabilidade">
-        <rect x="296" y="138" width="56" height="24" rx="2" fill="#78350f" stroke="#451a03" stroke-width="1.5"/>
-        <rect x="312" y="128" width="24" height="14" fill="#1e293b"/>
-        ${svgPixelNpc(324, 156, "#22c55e", "#15803d", "ocioso", "Viabilidade", "#15803d")}
-      </g>
-      <path d="M 380 185 L 395 185" stroke="#334155" stroke-width="6"/>
     </g>
 
-    <g class="clickable-node" data-civic="servidor">
+    <g class="clickable-node" data-civic="servidor" tabindex="0" role="button" aria-label="Servidor de memória">
       <rect x="395" y="40" width="205" height="96" fill="url(#dark-tile)" stroke="#0f172a" stroke-width="3"/>
       <rect x="395" y="40" width="205" height="24" fill="#4f46e5"/>
       <text x="405" y="56" fill="#ffffff" font-size="11.5" font-weight="800">SERVIDOR</text>
       <rect x="406" y="70" width="18" height="58" fill="#0f172a" stroke="#475569"/>
       <rect x="428" y="70" width="18" height="58" fill="#0f172a" stroke="#475569"/>
       <rect x="450" y="70" width="18" height="58" fill="#0f172a" stroke="#475569"/>
-      <circle cx="415" cy="80" r="2" fill="#22c55e"/>
-      <circle cx="437" cy="88" r="2" fill="#38bdf8"/>
-      <circle cx="459" cy="80" r="2" fill="#f59e0b"/>
+      <circle cx="415" cy="80" r="2.2" fill="#22c55e" class="led ${ledAtivo ? "led-a" : ""}"/>
+      <circle cx="415" cy="90" r="2.2" fill="#38bdf8" class="led ${ledAtivo ? "led-b" : ""}"/>
+      <circle cx="437" cy="86" r="2.2" fill="#38bdf8" class="led ${ledAtivo ? "led-c" : ""}"/>
+      <circle cx="437" cy="98" r="2.2" fill="#f59e0b" class="led ${ledAtivo ? "led-a" : ""}"/>
+      <circle cx="459" cy="82" r="2.2" fill="#f59e0b" class="led ${ledAtivo ? "led-b" : ""}"/>
+      <circle cx="459" cy="100" r="2.2" fill="#22c55e" class="led ${ledAtivo ? "led-c" : ""}"/>
+      <g transform="translate(576, 84)">
+        <circle cx="0" cy="0" r="10" fill="#0f172a" stroke="#475569"/>
+        <g class="fan-spin">
+          <rect x="-1.5" y="-8" width="3" height="8" fill="#94a3b8"/>
+          <rect x="-1.5" y="-8" width="3" height="8" fill="#94a3b8" transform="rotate(120)"/>
+          <rect x="-1.5" y="-8" width="3" height="8" fill="#94a3b8" transform="rotate(240)"/>
+        </g>
+        <circle r="2" fill="#e2e8f0"/>
+      </g>
       <text x="530" y="84" text-anchor="middle" fill="#a5b4fc" font-size="10.5" font-weight="800">MEMÓRIA</text>
       <text x="530" y="102" text-anchor="middle" fill="#f8fafc" font-size="11" font-weight="700">${totalRegs} registros</text>
       <text x="530" y="120" text-anchor="middle" fill="#94a3b8" font-size="9">clique: exportar TXT</text>
     </g>
 
-    <g class="clickable-node" data-civic="energia">
+    <g class="clickable-node" data-civic="energia" tabindex="0" role="button" aria-label="Energia e configuração dos motores">
       <rect x="395" y="144" width="205" height="101" fill="#475569" stroke="#0f172a" stroke-width="3"/>
       <rect x="395" y="144" width="205" height="24" fill="#eab308"/>
       <text x="405" y="160" fill="#111827" font-size="11.5" font-weight="800">ENERGIA</text>
       <rect x="405" y="172" width="28" height="68" rx="3" fill="#0f172a" stroke="#94a3b8" stroke-width="1.5"/>
       ${battHtml}
-      <text x="516" y="186" text-anchor="middle" fill="#fde047" font-size="10.5" font-weight="800">${esc(mInfo.label.toUpperCase())}</text>
-      <text x="516" y="206" text-anchor="middle" fill="#4ade80" font-size="12" font-weight="800">${(100 - Number(mInfo.pct_semana || 0)).toFixed(0)}% livre</text>
-      <text x="516" y="224" text-anchor="middle" fill="#e2e8f0" font-size="9.5">semana ${Number(mInfo.pct_semana || 0).toFixed(1)}%</text>
-      <text x="516" y="237" text-anchor="middle" fill="#cbd5e1" font-size="8.5">renova dom 21:00</text>
+      <text x="490" y="186" text-anchor="middle" fill="#fde047" font-size="10.5" font-weight="800">${esc(String(mInfo.label).toUpperCase())}</text>
+      <text x="490" y="206" text-anchor="middle" fill="${livre > 20 ? "#4ade80" : "#f87171"}" font-size="13" font-weight="800">${livre.toFixed(0)}% livre</text>
+      <text x="490" y="222" text-anchor="middle" fill="#e2e8f0" font-size="9.5">semana ${pctSemana.toFixed(1)}%</text>
+      <text x="490" y="236" text-anchor="middle" fill="#cbd5e1" font-size="8.5">renova ${esc(resetDia)} ${esc(resetHora)}</text>
+      <g transform="translate(565, 200)">
+        <circle r="21" fill="#1e293b" stroke="#94a3b8" stroke-width="1.5"/>
+        <g class="${turbinaAtiva ? "turbine-spin" : ""}">
+          <rect x="-2" y="-16" width="4" height="16" rx="1" fill="#e2e8f0"/>
+          <rect x="-2" y="-16" width="4" height="16" rx="1" fill="#e2e8f0" transform="rotate(120)"/>
+          <rect x="-2" y="-16" width="4" height="16" rx="1" fill="#e2e8f0" transform="rotate(240)"/>
+        </g>
+        <circle r="3.5" fill="#f59e0b" stroke="#78350f"/>
+      </g>
     </g>
 
-    <g class="clickable-node" data-civic="correio">
+    <g class="clickable-node" data-civic="correio" tabindex="0" role="button" aria-label="Correio, pacotes prontos">
       <rect x="615" y="40" width="210" height="205" fill="url(#wood-floor)" stroke="#0f172a" stroke-width="3"/>
       <rect x="615" y="40" width="210" height="26" fill="#b45309"/>
       <text x="626" y="57" fill="#ffffff" font-size="12" font-weight="800">CORREIO</text>
-      <rect x="618" y="66" width="204" height="46" fill="#e2e8f0"/>
-      ${[0,1,2,3,4,5].map((i) => `<rect x="${626 + i * 31}" y="74" width="26" height="30" fill="#d97706" stroke="#78350f"/>`).join("")}
-      <rect x="640" y="128" width="110" height="18" fill="#d97706" stroke="#78350f"/>
-      <rect x="782" y="198" width="28" height="36" rx="2" fill="#2563eb" stroke="#1e3a8a"/>
-      <text x="716" y="210" text-anchor="middle" fill="#111827" font-size="14" font-weight="800">${pacotesProntos} pacotes</text>
+      <rect x="618" y="66" width="204" height="48" fill="#e2e8f0" stroke="#94a3b8"/>
+      ${caixasHtml}
+      ${pacotesProntos > 0 ? `
+        <g transform="translate(778, 188)">
+          <rect x="0" y="0" width="34" height="14" rx="2" fill="#2563eb" stroke="#1e3a8a"/>
+          <rect x="22" y="2" width="10" height="8" fill="#38bdf8"/>
+          <circle cx="8" cy="15" r="3" fill="#0f172a"/>
+          <circle cx="27" cy="15" r="3" fill="#0f172a"/>
+        </g>` : `<rect x="778" y="188" width="34" height="16" fill="#78350f" stroke="#451a03"/>`}
+      <text x="716" y="210" text-anchor="middle" fill="#111827" font-size="14" font-weight="800">${pacotesProntos} pacote${pacotesProntos === 1 ? "" : "s"}</text>
       <text x="716" y="226" text-anchor="middle" fill="#451a03" font-size="9" font-weight="700">PRONTOS PARA POSTAR</text>
-      ${svgPixelNpc(694, 146, "#3b82f6", "#1d4ed8", "ocioso", "Carteiro", "#2563eb")}
+      ${svgCivicNpc(694, 180, "carteiro", pacotesProntos > 0 ? "aguardando_aprovacao" : civicStatus("carteiro"), "Carteiro", "#3b82f6", "#1d4ed8", "#2563eb", "carteiro")}
     </g>
 
-    <g class="clickable-node" data-civic="praca">
+    <g class="clickable-node" data-civic="praca" tabindex="0" role="button" aria-label="Praça da vila">
       <rect x="840" y="40" width="310" height="205" fill="url(#cobble-floor)" stroke="#0f172a" stroke-width="3"/>
       <rect x="840" y="40" width="310" height="26" fill="#78716c"/>
       <text x="852" y="57" fill="#ffffff" font-size="12" font-weight="800">PRAÇA</text>
-      <circle cx="995" cy="110" r="30" fill="#94a3b8" stroke="#475569" stroke-width="2"/>
-      <circle cx="995" cy="110" r="22" fill="#38bdf8"/>
-      <circle cx="995" cy="110" r="8" fill="#e2e8f0"/>
-      <g class="clickable-node" data-civic="shorteiro">
-        <rect x="1045" y="92" width="88" height="44" fill="#f8fafc" stroke="#0f172a" stroke-width="1.5"/>
+      <g class="fountain" transform="translate(995, 112)">
+        <circle r="34" fill="#94a3b8" stroke="#475569" stroke-width="2"/>
+        <circle r="25" fill="#0ea5e9" stroke="#0369a1" stroke-width="1.5"/>
+        <circle r="9" fill="#e2e8f0" stroke="#475569"/>
+        <g class="water-jets">
+          <path d="M 0 -9 q -14 -16 -26 -6" fill="none" stroke="#bae6fd" stroke-width="2.2" stroke-linecap="round"/>
+          <path d="M 0 -9 q 14 -16 26 -6" fill="none" stroke="#bae6fd" stroke-width="2.2" stroke-linecap="round"/>
+          <path d="M 0 -9 q 0 -20 0 -18" fill="none" stroke="#bae6fd" stroke-width="2.2" stroke-linecap="round"/>
+        </g>
+        <circle cx="-8" cy="6" r="2" fill="#7dd3fc"/>
+        <circle cx="9" cy="10" r="1.6" fill="#7dd3fc"/>
+      </g>
+      <g class="clickable-node" data-civic="shorteiro" tabindex="0" role="button" aria-label="Shorteiro">
+        <rect x="1045" y="92" width="88" height="40" fill="#f8fafc" stroke="#0f172a" stroke-width="1.5"/>
         <rect x="1045" y="76" width="88" height="16" fill="#ec4899"/>
         <text x="1089" y="88" text-anchor="middle" fill="#ffffff" font-size="10" font-weight="800">SHORTS</text>
-        ${svgPixelNpc(1089, 156, "#fb923c", "#ea580c", "ocioso", "Shorteiro", "#ea580c")}
+        <rect x="1062" y="101" width="12" height="24" rx="1" fill="#0f172a"/>
+        <rect x="1064" y="104" width="8" height="18" fill="#38bdf8"/>
+        <rect x="1084" y="101" width="34" height="5" fill="#f472b6"/>
+        <rect x="1084" y="110" width="26" height="4" fill="#cbd5e1"/>
+        <rect x="1084" y="118" width="30" height="4" fill="#cbd5e1"/>
       </g>
-      <g class="clickable-node" data-civic="pedreiro">${svgPixelNpc(882, 166, "#facc15", "#ca8a04", "ocioso", "Pedreiro", "#ca8a04")}</g>
-      <g class="clickable-node" data-civic="analista">${svgPixelNpc(946, 166, "#64748b", "#334155", "ocioso", "Analista", "#475569")}</g>
-      <g class="clickable-node" data-civic="demolidor">${svgPixelNpc(1012, 166, "#ef4444", "#991b1b", "ocioso", "Demolidor", "#b91c1c")}</g>
+      <g class="clickable-node" data-civic="pedreiro" tabindex="0" role="button" aria-label="Pedreiro, criar casa">
+        ${svgCivicNpc(882, 190, "pedreiro", civicStatus("pedreiro"), "Pedreiro", "#facc15", "#ca8a04", "#ca8a04", "pedreiro")}
+      </g>
+      <g class="clickable-node" data-civic="analista" tabindex="0" role="button" aria-label="Analista de desempenho">
+        ${svgCivicNpc(946, 190, "analista", civicStatus("analista"), "Analista", "#64748b", "#334155", "#475569", "analista")}
+      </g>
+      <g class="clickable-node" data-civic="demolidor" tabindex="0" role="button" aria-label="Demolidor">
+        ${svgCivicNpc(1012, 190, "demolidor", civicStatus("demolidor"), "Demolidor", "#ef4444", "#991b1b", "#b91c1c", "demolidor")}
+      </g>
+      ${svgCivicNpc(1089, 190, "shorteiro", civicStatus("shorteiro"), "Shorteiro", "#fb923c", "#ea580c", "#ea580c", "shorteiro")}
+      ${svgBench(870, 222)}
+      ${svgBench(1110, 222)}
     </g>
 
-    <g class="clickable-node" data-civic="consultorio">
+    <g class="clickable-node" data-civic="consultorio" tabindex="0" role="button" aria-label="Consultório">
       <rect x="1165" y="40" width="215" height="205" fill="#f8fafc" stroke="#0f172a" stroke-width="3"/>
       <rect x="1165" y="40" width="215" height="26" fill="#dc2626"/>
       <text x="1176" y="57" fill="#ffffff" font-size="12" font-weight="800">CONSULTÓRIO</text>
-      <text x="1364" y="58" text-anchor="middle" fill="#ffffff" font-size="15" font-weight="900">+</text>
-      <rect x="1196" y="74" width="154" height="66" rx="4" fill="#e2e8f0" stroke="#64748b"/>
-      <text x="1273" y="88" text-anchor="middle" fill="#0f172a" font-size="9.5" font-weight="800">FILA AGENDADA</text>
-      ${slotsHtml}
-      <text x="1273" y="156" text-anchor="middle" fill="#0f172a" font-size="10.5" font-weight="700">${cons.ocupados}/${cons.capacidade} na fila</text>
-      <rect x="1240" y="176" width="66" height="24" fill="#cbd5e1" stroke="#475569"/>
-      ${svgPixelNpc(1273, 198, "#ffffff", "#dc2626", "dormindo", "Médico", "#dc2626")}
+      <text x="1364" y="60" text-anchor="middle" fill="#ffffff" font-size="17" font-weight="900">+</text>
+      <rect x="1186" y="74" width="172" height="80" rx="4" fill="#e2e8f0" stroke="#64748b"/>
+      <text x="1272" y="86" text-anchor="middle" fill="#0f172a" font-size="9" font-weight="800">FILA AGENDADA</text>
+      ${bedsHtml}
+      <text x="1272" y="164" text-anchor="middle" fill="#0f172a" font-size="10.5" font-weight="700">${cons.ocupados}/${cons.capacidade} na fila</text>
+      <g transform="translate(1200, 176)">
+        <rect x="0" y="0" width="34" height="18" rx="2" fill="#0f172a"/>
+        <path class="ecg-line" d="M 3 12 h 6 l 3 -7 l 4 12 l 3 -8 l 3 3 h 9" fill="none" stroke="#4ade80" stroke-width="1.4"/>
+      </g>
+      <rect x="1240" y="194" width="66" height="10" rx="1" fill="#cbd5e1" stroke="#475569"/>
+      <rect x="1258" y="180" width="30" height="14" rx="1" fill="#0f172a" stroke="#334155"/>
+      <rect x="1261" y="183" width="24" height="8" fill="#14532d"/>
+      ${svgCivicNpc(1273, 228, "medico", cons.ocupados > 0 ? "fazendo" : "ocioso", "Médico", "#f8fafc", "#dc2626", "#dc2626", "medico")}
     </g>
 
-    <g class="clickable-node" data-civic="organizador">
+    <g class="clickable-node" data-civic="organizador" tabindex="0" role="button" aria-label="Organizador">
       <rect x="1395" y="40" width="205" height="205" fill="#f1f5f9" stroke="#0f172a" stroke-width="3"/>
       <rect x="1395" y="40" width="205" height="26" fill="#0d9488"/>
       <text x="1406" y="57" fill="#ffffff" font-size="12" font-weight="800">ORGANIZADOR</text>
-      <rect x="1445" y="74" width="105" height="66" rx="3" fill="#ffffff" stroke="#475569"/>
-      <rect x="1445" y="74" width="105" height="16" fill="#ef4444"/>
-      <text x="1497" y="86" text-anchor="middle" fill="#ffffff" font-size="9.5" font-weight="800">CALENDÁRIO</text>
-      ${[0,1,2,3,4,5,6,7].map((i) => `<rect x="${1455 + (i % 4) * 22}" y="${96 + Math.floor(i / 4) * 18}" width="16" height="12" fill="${i % 2 === 0 ? "#14b8a6" : "#cbd5e1"}"/>`).join("")}
-      <rect x="1464" y="174" width="66" height="24" fill="#92400e" stroke="#451a03"/>
-      ${svgPixelNpc(1497, 196, "#14b8a6", "#0f766e", "dormindo", "Organizador", "#0d9488")}
+      ${svgCalendar(1445, 72)}
+      <g transform="translate(1404, 146)">
+        <rect x="0" y="0" width="186" height="26" rx="2" fill="#ffffff" stroke="#94a3b8"/>
+        <rect x="5" y="4" width="56" height="18" rx="2" fill="#ccfbf1" stroke="#14b8a6"/>
+        <rect x="9" y="8" width="34" height="3" fill="#0f766e"/>
+        <rect x="9" y="14" width="42" height="3" fill="#99f6e4"/>
+        <rect x="66" y="4" width="56" height="18" rx="2" fill="#fef3c7" stroke="#f59e0b"/>
+        <rect x="70" y="8" width="36" height="3" fill="#92400e"/>
+        <rect x="70" y="14" width="44" height="3" fill="#fde68a"/>
+        <rect x="127" y="4" width="54" height="18" rx="2" fill="#ede9fe" stroke="#8b5cf6"/>
+        <rect x="131" y="8" width="32" height="3" fill="#6d28d9"/>
+        <rect x="131" y="14" width="40" height="3" fill="#ddd6fe"/>
+      </g>
+      <rect x="1452" y="190" width="88" height="10" rx="1" fill="#92400e" stroke="#451a03"/>
+      <rect x="1480" y="174" width="32" height="18" rx="1" fill="#0f172a" stroke="#334155"/>
+      <rect x="1483" y="177" width="26" height="12" fill="#0f766e"/>
+      ${svgCivicNpc(1497, 226, "organizador", civicStatus("organizador"), "Organizador", "#14b8a6", "#0f766e", "#0d9488", "organizador")}
     </g>
   `;
+}
+
+function setSvgInner(el, html) {
+  const tmp = document.createElementNS("http://www.w3.org/2000/svg", "g");
+  tmp.innerHTML = html;
+  el.replaceChildren(...Array.from(tmp.childNodes));
+}
+
+function svgStateChip(x, y, status, paused) {
+  const st = paused ? "pausado" : status;
+  const m = stateMeta(st);
+  const txt = pickTextColor(m.color);
+  return `
+    <g transform="translate(${x}, ${y})">
+      <rect x="0" y="0" width="92" height="20" rx="10" fill="${m.color}" stroke="#0f172a" stroke-width="1"/>
+      <circle cx="12" cy="10" r="3.2" fill="${txt}" opacity=".55"/>
+      <text x="21" y="13.5" font-size="9.5" font-weight="800" fill="${txt}">${esc(m.label.toUpperCase())}</text>
+    </g>`;
+}
+
+function svgWindow(x, y, status, paused) {
+  const fill = paused
+    ? "#1e293b"
+    : status === "falhou"
+    ? "#ef4444"
+    : status === "aguardando_aprovacao"
+    ? "#fbbf24"
+    : status === "parcial"
+    ? "#f97316"
+    : status === "fazendo"
+    ? "#fde68a"
+    : status === "fila" || status === "esperando_energia"
+    ? "#60a5fa"
+    : "#334155";
+  const cls = paused
+    ? "win-off"
+    : status === "fazendo"
+    ? "win-work"
+    : status === "aguardando_aprovacao"
+    ? "win-wait"
+    : status === "parcial"
+    ? "win-wait"
+    : status === "falhou"
+    ? "win-fail"
+    : status === "fila" || status === "esperando_energia"
+    ? "win-queue"
+    : "win-off";
+  return `
+    <g class="house-window ${cls}" transform="translate(${x}, ${y})">
+      <rect x="0" y="0" width="30" height="18" rx="1" fill="#0f172a" stroke="#4a2c17" stroke-width="1.5"/>
+      <rect x="2" y="2" width="26" height="14" fill="${fill}"/>
+      <line x1="15" y1="2" x2="15" y2="16" stroke="#4a2c17" stroke-width="1"/>
+      <line x1="2" y1="9" x2="28" y2="9" stroke="#4a2c17" stroke-width="1"/>
+    </g>`;
+}
+
+function svgPlant(x, baseY, altura, saude, flor) {
+  const cor = saude === "ruim" ? "#a16207" : saude === "otima" ? "#22c55e" : "#4ade80";
+  const escura = saude === "ruim" ? "#78350f" : "#15803d";
+  return `
+    <g transform="translate(${x}, ${baseY})">
+      <rect x="-1" y="${-altura}" width="2" height="${altura}" fill="${escura}"/>
+      <rect x="-6" y="${-altura + 2}" width="6" height="2" rx="1" fill="${cor}" transform="rotate(-18 -6 ${-altura + 2})"/>
+      <rect x="0" y="${-altura + 5}" width="6" height="2" rx="1" fill="${cor}" transform="rotate(18 0 ${-altura + 5})"/>
+      <rect x="-5" y="${-altura + 8}" width="5" height="2" rx="1" fill="${cor}" transform="rotate(-18 -5 ${-altura + 8})"/>
+      ${flor ? `<circle cx="0" cy="${-altura - 1}" r="2.4" fill="#f472b6" stroke="#9d174d" stroke-width=".6"/><circle cx="0" cy="${-altura - 1}" r=".8" fill="#fde047"/>` : ""}
+    </g>`;
+}
+
+function svgGarden(esteira, nota, pausado) {
+  const est = esteira || { roteiro: 0, voz_thumb: 0, edicao: 0, auditoria: 0, prontos: 0 };
+  const saude = pausado ? "ruim" : nota === "S" || nota === "A" ? "otima" : nota === "D" || nota === "E" ? "ruim" : "ok";
+  const estagios = [
+    ["Roteiro", est.roteiro],
+    ["Voz/Thumb", est.voz_thumb],
+    ["Edição", est.edicao],
+    ["Auditoria", est.auditoria],
+  ];
+  let plantas = "";
+  estagios.forEach(([label, qtd], i) => {
+    const px = 18 + i * 88;
+    const alturaBase = 7 + i * 3;
+    const n = Math.min(3, Number(qtd) || 0);
+    for (let j = 0; j < 3; j++) {
+      if (j < n) {
+        plantas += svgPlant(px + 16 + j * 22, 276, alturaBase + (j % 2) * 2, saude, saude === "otima" && i >= 2);
+      } else {
+        plantas += `<ellipse cx="${px + 16 + j * 22}" cy="276" rx="4" ry="1.5" fill="#4a2c17" opacity=".55"/>`;
+      }
+    }
+    plantas += `<text x="${px + 34}" y="284" text-anchor="middle" font-size="8.2" font-weight="700" fill="#f5deb3">${esc(label)} ${Number(qtd) || 0}</text>`;
+  });
+  const prontos = Number(est.prontos) || 0;
+  const colheita = prontos > 0
+    ? `<g transform="translate(384, 254)">
+        <rect x="0" y="6" width="76" height="20" rx="2" fill="#b45309" stroke="#78350f" stroke-width="1.5"/>
+        <path d="M 6 14 L 34 14 M 42 14 L 70 14" stroke="#f59e0b" stroke-width="2"/>
+        <rect x="10" y="0" width="4" height="12" fill="#f97316" transform="rotate(-12 10 0)"/>
+        <rect x="18" y="-2" width="4" height="13" fill="#fb923c" transform="rotate(6 18 -2)"/>
+        <rect x="26" y="0" width="4" height="12" fill="#f97316" transform="rotate(-6 26 0)"/>
+        <text x="52" y="21" text-anchor="middle" font-size="11" font-weight="900" fill="#fef3c7">+${prontos}</text>
+        <text x="52" y="34" text-anchor="middle" font-size="8" font-weight="700" fill="#f5deb3">COLHEITA</text>
+      </g>`
+    : `<g transform="translate(384, 254)">
+        <rect x="0" y="6" width="76" height="20" rx="2" fill="#5b3a1e" stroke="#4a2c17" stroke-width="1"/>
+        <text x="38" y="20" text-anchor="middle" font-size="8.2" font-weight="700" fill="#d6b98c">HORTA VAZIA</text>
+      </g>`;
+  return `
+    <g class="garden">
+      <rect x="12" y="250" width="461" height="36" rx="3" fill="#6b4423" stroke="#4a2c17" stroke-width="2"/>
+      <rect x="14" y="252" width="457" height="3" fill="#7c5130" opacity=".8"/>
+      ${plantas}
+      ${colheita}
+    </g>`;
+}
+
+function svgDesk(casaSlug, papel, status, pendCount) {
+  const meta = ROLE_META[papel] || { nome: papel, cor: "#64748b", pill: "#334155" };
+  const sm = stateMeta(status);
+  const seed = `${casaSlug}:${papel}`;
+  const screenFill =
+    status === "falhou"
+      ? "#ef4444"
+      : status === "fazendo"
+      ? "#38bdf8"
+      : status === "aguardando_aprovacao"
+      ? "#f59e0b"
+      : status === "parcial"
+      ? "#f97316"
+      : status === "fila" || status === "esperando_energia"
+      ? "#1e40af"
+      : "#0f172a";
+  const screenCls = status === "falhou" ? "screen-fail" : status === "parcial" ? "screen-wait" : status === "fazendo" ? "screen-work" : status === "aguardando_aprovacao" ? "screen-wait" : "screen-idle";
+  const labelW = Math.max(44, meta.nome.length * 5.4 + 12);
+  return `
+    <g class="clickable-node desk-cell" data-casa="${esc(casaSlug)}" data-role="${papel}" tabindex="0" role="button" aria-label="${esc(meta.nome)}: ${esc(sm.label)}">
+      <rect x="0" y="52" width="150" height="16" fill="rgba(0,0,0,0.06)"/>
+      ${svgPixelNpc(96, 54, { role: papel, status, seed, shirt: meta.cor, hat: meta.pill })}
+      <g class="monitor">
+        <rect x="20" y="10" width="40" height="26" rx="2" fill="#0f172a" stroke="#1e293b" stroke-width="1"/>
+        <rect x="23" y="13" width="34" height="20" fill="${screenFill}" class="${screenCls}"/>
+        <g class="screen-lines">
+          <rect x="26" y="16" width="23" height="2" fill="rgba(15,23,42,.55)"/>
+          <rect x="26" y="20" width="16" height="2" fill="rgba(15,23,42,.45)"/>
+          <rect x="26" y="24" width="21" height="2" fill="rgba(15,23,42,.4)"/>
+        </g>
+        <rect x="38" y="36" width="4" height="4" fill="#334155"/>
+        <rect x="34" y="40" width="12" height="2" fill="#334155"/>
+      </g>
+      <g class="desk">
+        <rect x="10" y="40" width="130" height="10" rx="1" fill="#8b5a2b" stroke="#4a2c17" stroke-width="1"/>
+        <rect x="14" y="50" width="122" height="5" fill="#6b3f21"/>
+        <rect x="16" y="55" width="4" height="4" fill="#4a2c17"/>
+        <rect x="130" y="55" width="4" height="4" fill="#4a2c17"/>
+        <rect x="62" y="43" width="22" height="3" rx="1" fill="#334155"/>
+        <rect x="88" y="44" width="4" height="2" rx="1" fill="#334155"/>
+      </g>
+      ${
+        pendCount > 0
+          ? `<g transform="translate(124, 2)">
+               <rect x="-10" y="0" width="20" height="15" rx="4" fill="#f59e0b" stroke="#0f172a" stroke-width="1"/>
+               <text x="0" y="11" text-anchor="middle" font-size="10" font-weight="900" fill="#111827">${pendCount}</text>
+             </g>`
+          : ""
+      }
+      <g class="role-label" transform="translate(75, 56)">
+        <rect x="${(-labelW / 2).toFixed(1)}" y="0" width="${labelW.toFixed(1)}" height="13" rx="6" fill="${meta.pill}" stroke="#0f172a" stroke-width="1"/>
+        <text x="0" y="9.8" text-anchor="middle" font-size="10" font-weight="700" fill="#ffffff">${esc(meta.nome)}</text>
+      </g>
+      ${svgBalloon(status, 96, 54)}
+      <rect class="hit-area" x="0" y="0" width="150" height="70" fill="transparent" pointer-events="all" aria-hidden="true"/>
+    </g>`;
+}
+
+function svgHouseClose(casa, idx) {
+  const cor = casa.cor || "#ef4444";
+  const txt = pickTextColor(cor);
+  const est = casa.esteira || { roteiro: 0, voz_thumb: 0, edicao: 0, auditoria: 0, prontos: 0 };
+  const pends = casa.pendentes_por_papel || {};
+  const stPapel = casa.estado_por_papel || {};
+  const isOff = Boolean(casa.pausado);
+  const nota = casa.nota || "B";
+  const notaColor = nota === "S" || nota === "A" ? "#22c55e" : nota === "B" ? "#2dd4bf" : nota === "C" ? "#60a5fa" : "#f59e0b";
+  const estadoCasa = isOff ? "pausado" : casa.estado_visual || "ocioso";
+  const nomeCompleto = maskCasa(casa);
+  const nome = nomeCompleto.length > 27 ? `${nomeCompleto.slice(0, 26)}…` : nomeCompleto;
+  const smoke = estadoCasa === "fazendo" ? `<circle cx="300" cy="-14" r="3" fill="#cbd5e1" opacity=".7" class="smoke smoke-a"/><circle cx="302" cy="-20" r="4" fill="#cbd5e1" opacity=".5" class="smoke smoke-b"/>` : "";
+
+  const estCols = [
+    ["Roteiro", est.roteiro, false],
+    ["Voz/Thumb", est.voz_thumb, false],
+    ["Edição", est.edicao, false],
+    ["Auditoria", est.auditoria, false],
+    ["Prontos", est.prontos, est.prontos > 0],
+  ];
+  const estHtml = estCols
+    .map(([lbl, val, green], i) => {
+      const bx = 92 + i * 41;
+      return `
+        <g>
+          <rect x="${bx}" y="42" width="37" height="26" rx="3" fill="${green ? "#bbf7d0" : "#f8fafc"}" stroke="${green ? "#16a34a" : "#94a3b8"}" stroke-width="1.4"/>
+          <text x="${bx + 18.5}" y="58" text-anchor="middle" font-size="12" font-weight="800" fill="${green ? "#15803d" : "#0f172a"}">${val}</text>
+          <text x="${bx + 18.5}" y="66" text-anchor="middle" font-size="8.2" font-weight="700" fill="#475569">${lbl}</text>
+        </g>`;
+    })
+    .join("");
+
+  const thumbSlots = [
+    [309, 41],
+    [341, 41],
+    [309, 56],
+    [341, 56],
+  ];
+  const thumbs = casa.thumbs_recentes || [];
+  const thumbsHtml = thumbSlots
+    .map(([tx, ty], i) => {
+      if (thumbs[i]) {
+        return `<image x="${tx}" y="${ty}" width="28" height="13" href="/arquivo?c=${encodeURIComponent(thumbs[i])}" preserveAspectRatio="xMidYMid slice" class="blur-media"/>`;
+      }
+      const fallback = ["#f472b6", "#38bdf8", "#fbbf24", "#34d399"][i];
+      return `<rect x="${tx}" y="${ty}" width="28" height="13" fill="${fallback}" opacity=".8"/>`;
+    })
+    .join("");
+
+  const rolesOrder = ["designer", "pauteiro", "roteirista", "narrador", "editor", "auditor"];
+  const desksHtml = rolesOrder
+    .map((papel, i) => {
+      const col = i % 3;
+      const row = Math.floor(i / 3);
+      const dx = 6 + col * 158;
+      const dy = 108 + row * 70;
+      const status = isOff ? "dormindo" : stPapel[papel] || "ocioso";
+      return `<g transform="translate(${dx}, ${dy})">${svgDesk(casa.slug, papel, status, pends[papel] || 0)}</g>`;
+    })
+    .join("");
+
+  return `
+    <g class="house-close">
+      <rect x="3" y="0" width="485" height="290" fill="rgba(0,0,0,.2)"/>
+      <rect x="0" y="0" width="485" height="290" fill="url(#wood-floor)" stroke="#0f172a" stroke-width="3"/>
+      <rect x="0" y="0" width="485" height="34" fill="${esc(cor)}"/>
+      <path d="M 0 12 H 485 M 0 24 H 485" stroke="rgba(0,0,0,.14)" stroke-width="1"/>
+      <path d="M 0 31 H 485" stroke="rgba(0,0,0,.28)" stroke-width="3"/>
+      <g transform="translate(292, -9)">
+        <rect x="0" y="0" width="16" height="19" fill="#7c2d12" stroke="#451a03" stroke-width="1"/>
+        <line x1="0" y1="6" x2="16" y2="6" stroke="#451a03" stroke-width="1"/>
+        <line x1="0" y1="13" x2="16" y2="13" stroke="#451a03" stroke-width="1"/>
+        ${smoke}
+      </g>
+      <text x="14" y="22" font-size="13.5" font-weight="900" fill="${txt}">CASA ${casa.numero} · ${esc(nome)}</text>
+      ${svgStateChip(316, 7, estadoCasa, isOff)}
+      <g class="lamp-rocker" data-toggle-casa="${esc(casa.slug)}" tabindex="0" role="button" aria-label="Ligar ou pausar a casa" transform="translate(424, 7)">
+        <rect x="0" y="0" width="54" height="20" rx="4" fill="#fef3c7" stroke="#0f172a" stroke-width="1.2"/>
+        <rect x="4" y="4" width="12" height="12" rx="2" fill="${isOff ? "#64748b" : "#eab308"}"/>
+        <text x="34" y="14" text-anchor="middle" font-size="10" font-weight="900" fill="#111827">${isOff ? "OFF" : "ON"}</text>
+      </g>
+
+      <rect x="0" y="34" width="485" height="44" fill="#e7d7bf"/>
+      <rect x="0" y="75" width="485" height="3" fill="#b08d62"/>
+
+      <g class="clickable-node" data-widget="tv" data-casa="${esc(casa.slug)}" tabindex="0" role="button" aria-label="TV da casa">
+        <rect x="10" y="38" width="72" height="34" rx="3" fill="#0f172a" stroke="#334155"/>
+        <rect x="14" y="41" width="9" height="28" fill="#f8fafc"/>
+        <rect x="24" y="41" width="9" height="28" fill="#fde047"/>
+        <rect x="34" y="41" width="9" height="28" fill="#22d3ee"/>
+        <rect x="44" y="41" width="9" height="28" fill="#4ade80"/>
+        <rect x="54" y="41" width="9" height="28" fill="#e879f9"/>
+        <rect x="64" y="41" width="9" height="28" fill="#ef4444"/>
+        <rect x="72" y="29" width="2" height="9" fill="#334155"/>
+      </g>
+
+      <g class="clickable-node" data-widget="esteira" data-casa="${esc(casa.slug)}" tabindex="0" role="button" aria-label="Esteira de vídeos">
+        <rect x="88" y="38" width="212" height="34" rx="3" fill="#ffffff" stroke="#cbd5e1"/>
+        ${estHtml}
+      </g>
+
+      <g class="clickable-node" data-widget="thumbs" data-casa="${esc(casa.slug)}" tabindex="0" role="button" aria-label="Miniaturas recentes">
+        <rect x="304" y="38" width="72" height="34" rx="3" fill="#ffffff" stroke="#94a3b8"/>
+        ${thumbsHtml}
+      </g>
+
+      <g class="clickable-node" data-widget="nota" data-casa="${esc(casa.slug)}" tabindex="0" role="button" aria-label="Nota da semana">
+        <rect x="382" y="38" width="90" height="34" rx="3" fill="#ffffff" stroke="#cbd5e1"/>
+        <text x="427" y="47" text-anchor="middle" font-size="8" font-weight="800" fill="#475569">NOTA DA SEMANA</text>
+        <rect x="414" y="49" width="26" height="20" rx="4" fill="${notaColor}"/>
+        <text x="427" y="64" text-anchor="middle" font-size="14" font-weight="900" fill="#0f172a">${esc(nota)}</text>
+      </g>
+
+      ${svgWindow(50, 82, estadoCasa, isOff)}
+      ${svgWindow(228, 82, estadoCasa, isOff)}
+      ${svgWindow(406, 82, estadoCasa, isOff)}
+
+      ${desksHtml}
+      ${svgGarden(est, nota, isOff)}
+    </g>`;
+}
+
+function svgHouseFar(casa) {
+  const cor = casa.cor || "#ef4444";
+  const txt = pickTextColor(cor);
+  const isOff = Boolean(casa.pausado);
+  const estadoCasa = isOff ? "pausado" : casa.estado_visual || "ocioso";
+  const sm = stateMeta(estadoCasa);
+  const nota = casa.nota || "B";
+  const est = casa.esteira || { roteiro: 0, voz_thumb: 0, edicao: 0, auditoria: 0, prontos: 0 };
+  const nomeCompleto = maskCasa(casa);
+  const nome = nomeCompleto.length > 34 ? `${nomeCompleto.slice(0, 33)}…` : nomeCompleto;
+  const stPapel = casa.estado_por_papel || {};
+  const roles = ["designer", "pauteiro", "roteirista", "narrador", "editor", "auditor"];
+  const dots = roles
+    .map((r, i) => {
+      const st = isOff ? "pausado" : stPapel[r] || "ocioso";
+      const corDot = stateMeta(st).color;
+      return `<circle cx="${-62 + i * 25}" cy="0" r="6" fill="${corDot}" stroke="#0f172a" stroke-width="1"/>`;
+    })
+    .join("");
+  return `
+    <g class="house-far">
+      <rect x="3" y="4" width="485" height="290" fill="rgba(0,0,0,.22)"/>
+      <rect x="0" y="0" width="485" height="290" fill="${esc(cor)}" stroke="#0f172a" stroke-width="3"/>
+      <path d="M 0 16 H 485 M 0 34 H 485 M 0 52 H 485" stroke="rgba(0,0,0,.14)" stroke-width="1.5"/>
+      <path d="M 40 0 V 60 M 120 0 V 60 M 200 0 V 60 M 280 0 V 60 M 360 0 V 60 M 440 0 V 60" stroke="rgba(0,0,0,.08)" stroke-width="1"/>
+      <path d="M 0 286 H 485" stroke="rgba(0,0,0,.28)" stroke-width="6"/>
+      <g transform="translate(410, -10)">
+        <rect x="0" y="0" width="18" height="22" fill="#7c2d12" stroke="#451a03" stroke-width="1.2"/>
+        <line x1="0" y1="7" x2="18" y2="7" stroke="#451a03" stroke-width="1"/>
+        <line x1="0" y1="14" x2="18" y2="14" stroke="#451a03" stroke-width="1"/>
+      </g>
+      <text x="242" y="128" text-anchor="middle" font-size="36" font-weight="900" fill="${txt}">CASA ${casa.numero}</text>
+      <text x="242" y="162" text-anchor="middle" font-size="${nome.length > 26 ? 15 : 18}" font-weight="800" fill="${txt}" opacity=".92">${esc(nome)}</text>
+      <g transform="translate(242, 196)">
+        <rect x="-72" y="-17" width="144" height="34" rx="17" fill="${sm.color}" stroke="#0f172a" stroke-width="1.5"/>
+        <circle cx="-54" cy="0" r="4" fill="${pickTextColor(sm.color)}" opacity=".55"/>
+        <text x="6" y="5" text-anchor="middle" font-size="13" font-weight="900" fill="${pickTextColor(sm.color)}">${esc(sm.label.toUpperCase())}</text>
+      </g>
+      <text x="242" y="232" text-anchor="middle" font-size="12" font-weight="700" fill="${txt}" opacity=".9">Nota ${esc(nota)} · ${casa.entregas || 0} entregas · ${est.prontos || 0} prontos</text>
+      <g transform="translate(242, 260)">${dots}</g>
+    </g>`;
 }
 
 function renderHouses() {
@@ -372,145 +1223,105 @@ function renderHouses() {
   renderRoadsAndTrees(rows);
 
   const totalSlots = rows * 3;
-  let html = "";
+  const existentes = new Map(
+    Array.from(layer.querySelectorAll(":scope > g[data-slot]")).map((el) => [Number(el.dataset.slot), el])
+  );
 
   for (let idx = 0; idx < totalSlots; idx++) {
     const col = idx % 3;
     const row = Math.floor(idx / 3);
     const x = 40 + col * (HOUSE_W + HOUSE_GAP);
     const y = ROW_START_Y + row * ROW_STEP_Y;
+    const casa = idx < casas.length ? casas[idx] : null;
 
-    if (idx >= casas.length) {
-      html += `
-        <g class="clickable-node" data-new-house="1" transform="translate(${x}, ${y})">
+    let html = "";
+    let sig = "";
+    if (!casa) {
+      sig = "vazio";
+      html = `
+        <g class="clickable-node" data-new-house="1" tabindex="0" role="button" aria-label="Criar nova casa">
           <rect x="0" y="0" width="${HOUSE_W}" height="${HOUSE_H}" rx="4" fill="rgba(255,255,255,0.08)" stroke="rgba(255,255,255,0.55)" stroke-width="2.5" stroke-dasharray="10 8"/>
-          <text x="${HOUSE_W / 2}" y="${HOUSE_H / 2 - 6}" text-anchor="middle" fill="#f8fafc" font-size="16" font-weight="800">+ Nova Casa (Canal)</text>
-          <text x="${HOUSE_W / 2}" y="${HOUSE_H / 2 + 16}" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Clique para construir outra operação</text>
+          <circle cx="${HOUSE_W / 2}" cy="${HOUSE_H / 2 - 26}" r="22" fill="rgba(255,255,255,.12)" stroke="rgba(255,255,255,.5)" stroke-width="2"/>
+          <text x="${HOUSE_W / 2}" y="${HOUSE_H / 2 - 19}" text-anchor="middle" fill="#f8fafc" font-size="28" font-weight="800">+</text>
+          <text x="${HOUSE_W / 2}" y="${HOUSE_H / 2 + 18}" text-anchor="middle" fill="#f8fafc" font-size="16" font-weight="800">Nova Casa (Canal)</text>
+          <text x="${HOUSE_W / 2}" y="${HOUSE_H / 2 + 40}" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Clique para construir outra operação</text>
         </g>`;
-      continue;
+    } else {
+      sig = JSON.stringify([
+        casa.slug, casa.numero, casa.nome, maskCasa(casa), casa.cor, casa.nota, casa.pausado,
+        casa.entregas, casa.esteira, casa.pendentes_por_papel, casa.estado_por_papel,
+        casa.estado_visual, casa.thumbs_recentes,
+      ]);
+      html = `
+        <g class="house-group" data-house="${esc(casa.slug)}">
+          ${svgHouseClose(casa, idx)}
+          ${svgHouseFar(casa)}
+        </g>`;
     }
 
-    const casa = casas[idx];
-    const cor = casa.cor || "#ef4444";
-    const est = casa.esteira || { roteiro: 0, voz_thumb: 0, edicao: 0, auditoria: 0, prontos: 0 };
-    const pends = casa.pendentes_por_papel || {};
-    const stPapel = casa.estado_por_papel || {};
-    const isOff = Boolean(casa.pausado);
-    const nota = casa.nota || "B";
-    const notaColor = nota === "S" || nota === "A" ? "#22c55e" : nota === "B" ? "#2dd4bf" : nota === "C" ? "#60a5fa" : "#f59e0b";
-
-    const estCols = [
-      ["Roteiro", est.roteiro, false],
-      ["Voz/Thumb", est.voz_thumb, false],
-      ["Edição", est.edicao, false],
-      ["Auditoria", est.auditoria, false],
-      ["Prontos", est.prontos, est.prontos > 0],
-    ];
-    const estHtml = estCols
-      .map(([lbl, val, green], i) => {
-        const bx = 94 + i * 40;
-        return `
-          <g>
-            <rect x="${bx}" y="38" width="36" height="22" rx="3" fill="${green ? "#bbf7d0" : "#f8fafc"}" stroke="${green ? "#16a34a" : "#94a3b8"}" stroke-width="1.4"/>
-            <text x="${bx + 18}" y="53" text-anchor="middle" font-size="12" font-weight="800" fill="${green ? "#15803d" : "#0f172a"}">${val}</text>
-            <text x="${bx + 18}" y="70" text-anchor="middle" font-size="7.5" font-weight="700" fill="#475569">${lbl}</text>
-          </g>`;
-      })
-      .join("");
-
-    // Thumbs 2x2: exibe imagens reais se existirem, senão placeholders
-    const thumbSlots = [
-      [313, 36, "#f472b6"],
-      [343, 36, "#38bdf8"],
-      [313, 55, "#fbbf24"],
-      [343, 55, "#34d399"],
-    ];
-    const thumbs = casa.thumbs_recentes || [];
-    const thumbsHtml = thumbSlots
-      .map(([tx, ty, fallback], i) => {
-        if (thumbs[i]) {
-          return `<image x="${tx}" y="${ty}" width="26" height="16" href="/arquivo?c=${encodeURIComponent(thumbs[i])}" preserveAspectRatio="xMidYMid slice" class="blur-media"/>`;
-        }
-        return `<rect x="${tx}" y="${ty}" width="26" height="16" fill="${fallback}"/>`;
-      })
-      .join("");
-
-    const rolesOrder = ["designer", "pauteiro", "roteirista", "narrador", "editor", "auditor"];
-    const desksHtml = rolesOrder
-      .map((papel, i) => {
-        const dc = i % 3;
-        const dr = Math.floor(i / 3);
-        const dx = 42 + dc * 136;
-        const dy = 112 + dr * 86;
-        const meta = ROLE_META[papel];
-        const pendCount = pends[papel] || 0;
-        const rStatus = isOff ? "dormindo" : stPapel[papel] || "ocioso";
-        const monClass = pendCount > 0 ? "monitor-alert" : "";
-        const monFill = pendCount > 0 ? "#f59e0b" : rStatus === "fazendo" ? "#38bdf8" : "#1e293b";
-
-        return `
-          <g class="clickable-node" data-casa="${esc(casa.slug)}" data-role="${papel}" transform="translate(${dx}, ${dy})">
-            <rect x="0" y="18" width="76" height="24" rx="2" fill="#78350f" stroke="#451a03" stroke-width="1.5"/>
-            <rect x="20" y="3" width="36" height="20" rx="2" fill="${monFill}" class="${monClass}" stroke="#0f172a" stroke-width="1.5"/>
-            <rect x="6" y="24" width="12" height="10" fill="${esc(meta.cor)}"/>
-            ${pendCount > 0 ? `<rect x="52" y="-4" width="16" height="16" rx="3" fill="#f59e0b" stroke="#0f172a"/><text x="60" y="8" text-anchor="middle" font-size="10.5" font-weight="900" fill="#111827">${pendCount}</text>` : ""}
-            ${svgPixelNpc(38, 42, meta.cor, meta.pill, rStatus, meta.nome, meta.pill)}
-          </g>`;
-      })
-      .join("");
-
-    html += `
-      <g transform="translate(${x}, ${y})">
-        <rect x="0" y="0" width="${HOUSE_W}" height="${HOUSE_H}" fill="url(#wood-floor)" stroke="#0f172a" stroke-width="3"/>
-        <rect x="0" y="0" width="${HOUSE_W}" height="28" fill="${esc(cor)}"/>
-        <text x="12" y="19" fill="#ffffff" font-size="12.5" font-weight="900">CASA ${casa.numero} · ${esc(maskCasa(casa).slice(0, 34))}</text>
-
-        <g class="lamp-rocker" data-toggle-casa="${esc(casa.slug)}" transform="translate(${HOUSE_W - 62}, 4)">
-          <rect x="0" y="0" width="54" height="20" rx="4" fill="#fef3c7" stroke="#0f172a" stroke-width="1.2"/>
-          <rect x="4" y="4" width="12" height="12" rx="2" fill="${isOff ? "#64748b" : "#eab308"}"/>
-          <text x="34" y="14" text-anchor="middle" font-size="10" font-weight="900" fill="#111827">${isOff ? "OFF" : "ON"}</text>
-        </g>
-
-        <rect x="3" y="28" width="${HOUSE_W - 6}" height="52" fill="#e2e8f0"/>
-
-        <g class="clickable-node" data-widget="tv" data-casa="${esc(casa.slug)}">
-          <rect x="10" y="33" width="68" height="42" rx="3" fill="#0f172a"/>
-          <rect x="14" y="37" width="10" height="34" fill="#f8fafc"/>
-          <rect x="24" y="37" width="10" height="34" fill="#fde047"/>
-          <rect x="34" y="37" width="10" height="34" fill="#22d3ee"/>
-          <rect x="44" y="37" width="10" height="34" fill="#4ade80"/>
-          <rect x="54" y="37" width="10" height="34" fill="#e879f9"/>
-          <rect x="64" y="37" width="10" height="34" fill="#ef4444"/>
-        </g>
-
-        <g class="clickable-node" data-widget="esteira" data-casa="${esc(casa.slug)}">
-          <rect x="86" y="32" width="214" height="44" rx="4" fill="#ffffff" stroke="#cbd5e1"/>
-          ${estHtml}
-        </g>
-
-        <g class="clickable-node" data-widget="thumbs" data-casa="${esc(casa.slug)}">
-          <rect x="308" y="32" width="68" height="44" rx="4" fill="#ffffff" stroke="#94a3b8"/>
-          ${thumbsHtml}
-        </g>
-
-        <g class="clickable-node" data-widget="nota" data-casa="${esc(casa.slug)}">
-          <rect x="384" y="32" width="90" height="44" rx="4" fill="#ffffff" stroke="#cbd5e1"/>
-          <text x="429" y="42" text-anchor="middle" font-size="7.5" font-weight="800" fill="#475569">NOTA DA SEMANA</text>
-          <rect x="415" y="46" width="28" height="26" rx="5" fill="${notaColor}"/>
-          <text x="429" y="64" text-anchor="middle" font-size="16" font-weight="900" fill="#0f172a">${esc(nota)}</text>
-        </g>
-
-        ${desksHtml}
-
-        <rect x="${HOUSE_W - 28}" y="232" width="18" height="46" rx="2" fill="#334155" stroke="#0f172a" stroke-width="1.5"/>
-        <circle cx="${HOUSE_W - 19}" cy="242" r="2.5" fill="${isOff ? "#64748b" : "#22c55e"}"/>
-      </g>`;
+    let el = existentes.get(idx);
+    if (!el) {
+      el = document.createElementNS("http://www.w3.org/2000/svg", "g");
+      el.dataset.slot = String(idx);
+      layer.appendChild(el);
+    }
+    if (el.dataset.sig !== sig) {
+      el.dataset.sig = sig;
+      setSvgInner(el, html);
+    }
+    el.setAttribute("transform", `translate(${x}, ${y})`);
+    existentes.delete(idx);
   }
 
-  layer.innerHTML = html;
+  existentes.forEach((el) => el.remove());
 }
 
-function animateCars() {
+let carNodes = [];
+let carRoadsCount = -1;
+let lastCarTs = 0;
+const COURIER_MS = 6500;
+
+function svgWalker(frame) {
+  return `
+    <g>
+      <ellipse cx="0" cy="1" rx="6" ry="1.8" fill="rgba(0,0,0,.2)"/>
+      <rect x="${frame ? -2 : -4}" y="-6" width="2.5" height="6" fill="#334155"/>
+      <rect x="${frame ? 2 : 1}" y="-6" width="2.5" height="6" fill="#334155"/>
+      <rect x="-4" y="-13" width="8" height="8" rx="1" fill="#2563eb" stroke="#0f172a" stroke-width=".7"/>
+      <rect x="-3" y="-17" width="6" height="5" rx="1" fill="#f6d3b3" stroke="#0f172a" stroke-width=".6"/>
+      <rect x="-4" y="-18" width="8" height="2" fill="#1d4ed8"/>
+      <rect x="4" y="-11" width="6" height="5" rx="1" fill="#b45309" stroke="#78350f" stroke-width=".6"/>
+      <rect x="5" y="-10" width="4" height="1.4" fill="#fde68a"/>
+    </g>`;
+}
+
+function ensureCarNodes(roadYs) {
+  const layer = $("#cars-layer");
+  if (!layer) return;
+  if (carNodes.length === cars.length && carRoadsCount === roadYs.length) {
+    if (carNodes.some((n) => !n.isConnected)) carNodes.forEach((n) => layer.appendChild(n));
+    return;
+  }
+  layer.innerHTML = "";
+  carNodes = cars.map((car) => {
+    const g = document.createElementNS("http://www.w3.org/2000/svg", "g");
+    g.innerHTML = car.truck
+      ? `<rect width="34" height="14" rx="2" fill="${car.color}" stroke="#0f172a"/>
+         <rect x="24" y="2" width="8" height="8" fill="#38bdf8"/>
+         <rect x="4" y="2" width="14" height="8" fill="rgba(15,23,42,.35)"/>
+         <circle cx="9" cy="15" r="2.5" fill="#111827"/>
+         <circle cx="27" cy="15" r="2.5" fill="#111827"/>
+         <rect class="car-light" x="33" y="6" width="3" height="3" fill="#fde047"/>`
+      : `<rect width="22" height="11" rx="3" fill="${car.color}" stroke="#0f172a"/>
+         <rect x="5" y="2" width="10" height="7" fill="#0f172a"/>
+         <rect class="car-light" x="20" y="5" width="3" height="3" fill="#fde047"/>`;
+    layer.appendChild(g);
+    return g;
+  });
+  carRoadsCount = roadYs.length;
+}
+
+function animateCars(ts) {
   const layer = $("#cars-layer");
   const delLayer = $("#delivery-layer");
   if (!layer || !estado) {
@@ -519,38 +1330,46 @@ function animateCars() {
   }
   const casas = estado.casas || [];
   const rows = Math.max(1, Math.ceil((casas.length + 1) / 3));
-  const roadYs = [258];
-  for (let r = 0; r < rows; r++) {
-    roadYs.push(ROW_START_Y + (r + 1) * HOUSE_H + r * 102 + 12);
-  }
+  const roadYs = computeRoadYs(rows);
+  ensureCarNodes(roadYs);
 
-  let html = "";
-  cars.forEach((car) => {
-    if (car.row >= roadYs.length) return;
-    car.x += car.speed;
-    if (car.x > 1630) car.x = -40;
-    if (car.x < -50) car.x = 1620;
-    const ry = roadYs[car.row];
-    const laneY = car.speed > 0 ? ry + 24 : ry + 6;
-    if (car.truck) {
-      html += `<g transform="translate(${car.x.toFixed(1)}, ${laneY})"><rect width="34" height="12" rx="2" fill="${car.color}" stroke="#0f172a"/><rect x="24" y="2" width="8" height="8" fill="#38bdf8"/></g>`;
-    } else {
-      html += `<g transform="translate(${car.x.toFixed(1)}, ${laneY})"><rect width="22" height="10" rx="3" fill="${car.color}" stroke="#0f172a"/><rect x="5" y="2" width="10" height="6" fill="#0f172a"/></g>`;
+  const dt = Math.min(0.05, lastCarTs ? (ts - lastCarTs) / 1000 : 0.016);
+  lastCarTs = ts;
+
+  if (!document.hidden) {
+    cars.forEach((car, i) => {
+      const node = carNodes[i];
+      if (!node) return;
+      if (car.row >= roadYs.length) {
+        node.setAttribute("display", "none");
+        return;
+      }
+      node.removeAttribute("display");
+      car.x += car.speed * dt * 60;
+      if (car.x > 1630) car.x = -40;
+      if (car.x < -50) car.x = 1620;
+      const ry = roadYs[car.row];
+      const laneY = car.speed > 0 ? ry + 24 : ry + 5;
+      node.setAttribute("transform", `translate(${car.x.toFixed(1)}, ${laneY})`);
+    });
+
+    if (delLayer) {
+      const now = Date.now();
+      deliveries = deliveries.filter((d) => now - d.start < COURIER_MS);
+      if (deliveries.length) {
+        delLayer.innerHTML = deliveries
+          .map((d) => {
+            const p = Math.min(1, (now - d.start) / COURIER_MS);
+            const x = d.from.x + (d.to.x - d.from.x) * p;
+            const y = d.from.y + (d.to.y - d.from.y) * p - Math.sin(p * Math.PI) * 16;
+            const frame = Math.floor(p * 16) % 2;
+            return `<g transform="translate(${x.toFixed(1)}, ${y.toFixed(1)})">${svgWalker(frame)}</g>`;
+          })
+          .join("");
+      } else if (delLayer.childElementCount) {
+        delLayer.innerHTML = "";
+      }
     }
-  });
-  layer.innerHTML = html;
-
-  if (delLayer) {
-    const now = Date.now();
-    deliveries = deliveries.filter((d) => now - d.start < 4000);
-    delLayer.innerHTML = deliveries
-      .map((d) => {
-        const p = Math.min(1, (now - d.start) / 4000);
-        const x = d.from.x + (d.to.x - d.from.x) * p;
-        const y = d.from.y + (d.to.y - d.from.y) * p - Math.sin(p * Math.PI) * 20;
-        return `<g transform="translate(${x.toFixed(1)}, ${y.toFixed(1)})"><circle r="13" fill="#fbbf24" stroke="#0f172a" stroke-width="2"/><text y="4" text-anchor="middle" font-size="13">📦</text></g>`;
-      })
-      .join("");
   }
 
   requestAnimationFrame(animateCars);
@@ -588,21 +1407,29 @@ function renderHUD() {
   btnOp.className = `hud-pill ${opOn ? "green" : "dark"}`;
 
   const msgs = estado.mensagens || [];
-  msgs.forEach((m) => {
-    if (!seenDeliverIds.has(m.id)) {
-      seenDeliverIds.add(m.id);
-      if (m.papel === "carteiro" && m.casa) {
-        const idx = (estado.casas || []).findIndex((c) => c.slug === m.casa);
-        if (idx >= 0) {
-          deliveries.push({
-            from: { x: 40 + (idx % 3) * (HOUSE_W + HOUSE_GAP) + HOUSE_W / 2, y: ROW_START_Y + Math.floor(idx / 3) * ROW_STEP_Y + 40 },
-            to: { x: 720, y: 150 },
-            start: Date.now(),
-          });
+  if (firstStateLoad) {
+    msgs.forEach((m) => seenDeliverIds.add(m.id));
+    firstStateLoad = false;
+  } else {
+    msgs.forEach((m) => {
+      if (!seenDeliverIds.has(m.id)) {
+        seenDeliverIds.add(m.id);
+        if (m.papel === "carteiro" && m.casa) {
+          const idx = (estado.casas || []).findIndex((c) => c.slug === m.casa);
+          if (idx >= 0) {
+            deliveries.push({
+              from: {
+                x: 40 + (idx % 3) * (HOUSE_W + HOUSE_GAP) + HOUSE_W / 2,
+                y: ROW_START_Y + Math.floor(idx / 3) * ROW_STEP_Y + HOUSE_H + 4,
+              },
+              to: { x: 720, y: 248 },
+              start: Date.now(),
+            });
+          }
         }
       }
-    }
-  });
+    });
+  }
 
   $("#activity-latest").textContent = msgs.length ? maskText(msgs[msgs.length - 1].texto) : "Sem atividade.";
   $("#activity-list").innerHTML = msgs
@@ -658,7 +1485,7 @@ function renderSidebar() {
     html += `
       <div class="sb-group">
         <div class="sb-group-head" data-focus-casa="${esc(casa.slug)}">
-          <span class="${isCensored() ? "censored-text" : ""}">${esc(casa.nome)}</span>
+          <span>${esc(isCensored() ? maskCasa(casa) : casa.nome)}</span>
           <span style="flex-shrink:0">${esc(casa.nota)} · ${casa.entregas || 0} ent.</span>
         </div>`;
     roles.forEach((r) => {
@@ -722,7 +1549,7 @@ function openRoleDrawer(slug, papel) {
   if (!casa) return;
   const meta = ROLE_META[papel] || { nome: papel };
   const tarefas = (estado.fila || []).filter((t) => t.casa === slug && t.papel === papel);
-  const pend = tarefas.find((t) => t.estado === "aguardando_aprovacao");
+  const pend = tarefas.find((t) => t.estado === "aguardando_aprovacao" || t.estado === "parcial");
   const ativa = tarefas.find((t) => ["fazendo", "fila", "esperando_energia"].includes(t.estado));
 
   let html = "";
@@ -905,9 +1732,11 @@ async function openCivicDrawer(key) {
     const modo = cfg.motores?.modo_execucao || "simulacao";
     const hib = cfg.pipeline_hibrido !== false;
     let chaves = {};
+    let envNoRepo = Boolean(estado.env_no_repo);
     try {
       const chRes = await apiGet("/api/chaves");
       chaves = chRes.chaves || {};
+      if (typeof chRes.env_no_repo === "boolean") envNoRepo = chRes.env_no_repo;
     } catch (_) {}
 
     const keyLabels = [
@@ -915,6 +1744,7 @@ async function openCivicDrawer(key) {
       ["PIXABAY_API_KEY", "Pixabay (mídia grátis)"],
       ["ELEVENLABS_API_KEY", "ElevenLabs (voz)"],
       ["GEMINI_API_KEY", "Gemini API (voz/imagem)"],
+      ["OPENAI_API_KEY", "OpenAI API"],
       ["DARKPLANNER_API_KEY", "DarkPlanner (voz)"],
       ["YOUTUBE_API_KEY", "YouTube Data API v3"],
     ];
@@ -964,13 +1794,14 @@ async function openCivicDrawer(key) {
           .join("")}
       </div>
       <div class="card">
-        <strong>Chaves de API (.env — mascaradas)</strong>
-        <p class="drawer-sub">Gravadas apenas no .env local. Nunca exibidas completas.</p>
+        <strong>Chaves de API (.env externo — mascaradas)</strong>
+        <p class="drawer-sub">Gravadas fora do repositório (pasta de perfil do usuário). Nunca exibidas completas nem expostas aos CLIs.</p>
+        ${envNoRepo ? `<p class="drawer-sub" style="color:#fbbf24;">⚠ Existe um .env antigo na raiz do projeto. Salve novamente aqui e remova o da raiz antes do modo REAL.</p>` : ""}
         ${keyLabels
           .map(([k, lbl]) => {
             const info = chaves[k] || { configurada: false, mascara: "" };
             return `<div class="form-row" style="margin-top:6px;">
-              <label>${esc(lbl)} ${info.configurada ? `<span style="color:#4ade80">(${esc(info.mascara)})</span>` : `<span style="color:#64748b">(vazia)</span>`}</label>
+              <label>${esc(lbl)} ${info.configurada ? `<span style="color:#4ade80">(${isCensored() ? "configurada" : esc(info.mascara)})</span>` : `<span style="color:#64748b">(vazia)</span>`}</label>
               <input id="env-${k}" type="password" placeholder="${info.configurada ? "Digite nova chave para trocar..." : "Cole a chave aqui..."}">
             </div>`;
           })
@@ -1111,7 +1942,7 @@ function openApprovalDrawer() {
           .map((t) => {
             const casa = (estado.casas || []).find((c) => c.slug === t.casa);
             return `<div class="card">
-              <strong>CASA ${casa?.numero || "?"} · ${esc(t.papel.toUpperCase())}</strong>
+              <strong>CASA ${casa?.numero || "?"} · ${esc(t.papel.toUpperCase())}${t.estado === "parcial" ? " · PARCIAL" : ""}</strong>
               <p>${esc(maskText(t.resumo || t.pergunta))}</p>
               <div class="form-row"><input id="apv-cmt-${esc(t.id)}" placeholder="Comentário..."></div>
               <div style="display:flex;gap:6px;flex-wrap:wrap;">
@@ -1166,7 +1997,7 @@ function openWidgetDrawer(slug, widget) {
         : `<div class="card">Nenhuma thumbnail salva ainda. O Designer salva as opções aqui.</div>`;
       openDrawer(`🖼️ Thumbs · CASA ${casa.numero}`, maskCasa(casa), html, { type: "widget", slug, widget });
     }
-  });
+  }).catch((err) => showToast(err.message, "err"));
 }
 
 /* ==================== Grande Cérebro Full-Screen Overlay ==================== */
@@ -1180,26 +2011,43 @@ async function openBrainOverlay() {
   await loadBrainHistory();
 }
 
-async function loadBrainHistory() {
-  if (!activeBrainCasa) return;
-  const res = await apiGet(`/api/cerebro/historico?casa=${encodeURIComponent(activeBrainCasa)}`);
-  const convs = res.conversas || [];
-  const histSel = $("#brain-hist-select");
-  histSel.innerHTML = `<option value="">Conversas anteriores (${convs.length})</option>` + convs.map((c) => `<option value="${esc(c.id)}">${esc(maskText(c.titulo))}</option>`).join("");
-  if (activeBrainConvId && convs.some((c) => c.id === activeBrainConvId)) histSel.value = activeBrainConvId;
-  else activeBrainConvId = convs.length ? convs[convs.length - 1].id : "";
+function renderBrainNotice(casaSlug) {
+  const casaObj = (estado?.casas || []).find((c) => c.slug === casaSlug);
+  const label = casaObj ? maskCasa(casaObj) : maskText(casaSlug);
+  return `<div class="brain-notice">Cada conversa usa só a memória do canal escolhido (<code>${esc(label)}</code>) e é guardada só nele. Nada se mistura entre canais.</div>`;
+}
 
-  const activeConv = convs.find((c) => c.id === activeBrainConvId);
-  const box = $("#brain-messages");
-  box.innerHTML = `<div class="brain-notice">Cada conversa usa só a memória do canal escolhido (<code>${esc(activeBrainCasa)}</code>) e é guardada só nele. Nada se mistura entre canais.</div>`;
-  if (activeConv) {
-    activeConv.mensagens.forEach((m) => {
-      const div = document.createElement("div");
-      div.className = `brain-bubble ${m.autor === "voce" ? "voce" : "cerebro"}`;
-      div.textContent = maskText(m.texto);
-      box.appendChild(div);
-    });
-    box.scrollTop = box.scrollHeight;
+async function loadBrainHistory(keepNew = false) {
+  if (!activeBrainCasa) return;
+  try {
+    const res = await apiGet(`/api/cerebro/historico?casa=${encodeURIComponent(activeBrainCasa)}`);
+    const convs = res.conversas || [];
+    const histSel = $("#brain-hist-select");
+    histSel.innerHTML = `<option value="">Nova conversa (${convs.length} salvas)</option>` + convs.map((c) => `<option value="${esc(c.id)}">${esc(maskText(c.titulo))}</option>`).join("");
+    if (keepNew) {
+      activeBrainConvId = "";
+      histSel.value = "";
+    } else if (activeBrainConvId && convs.some((c) => c.id === activeBrainConvId)) {
+      histSel.value = activeBrainConvId;
+    } else {
+      activeBrainConvId = convs.length ? convs[convs.length - 1].id : "";
+      histSel.value = activeBrainConvId;
+    }
+
+    const activeConv = convs.find((c) => c.id === activeBrainConvId);
+    const box = $("#brain-messages");
+    box.innerHTML = renderBrainNotice(activeBrainCasa);
+    if (activeConv) {
+      activeConv.mensagens.forEach((m) => {
+        const div = document.createElement("div");
+        div.className = `brain-bubble ${m.autor === "voce" ? "voce" : "cerebro"}`;
+        div.textContent = maskText(m.texto);
+        box.appendChild(div);
+      });
+      box.scrollTop = box.scrollHeight;
+    }
+  } catch (err) {
+    showToast(err.message, "err");
   }
 }
 
@@ -1348,6 +2196,8 @@ window.cancelarTarefaUI = async (tid) => {
 };
 
 window.aprovarUnica = async (tid, decisao) => {
+  if (approvalsInFlight.has(tid)) return;
+  approvalsInFlight.add(tid);
   try {
     const cmt = document.getElementById(`apv-cmt-${tid}`);
     await apiPost("/api/aprovar", { tarefa: tid, decisao, comentario: cmt ? cmt.value : "" });
@@ -1357,6 +2207,8 @@ window.aprovarUnica = async (tid, decisao) => {
     else if (currentDrawer?.type === "role") openRoleDrawer(currentDrawer.slug, currentDrawer.papel);
   } catch (e) {
     showToast(e.message, "err");
+  } finally {
+    approvalsInFlight.delete(tid);
   }
 };
 
@@ -1423,7 +2275,7 @@ window.testarMotores = async () => {
 
 window.salvarChavesEnv = async () => {
   const payload = {};
-  ["PEXELS_API_KEY", "PIXABAY_API_KEY", "ELEVENLABS_API_KEY", "GEMINI_API_KEY", "DARKPLANNER_API_KEY", "YOUTUBE_API_KEY"].forEach((k) => {
+  ["PEXELS_API_KEY", "PIXABAY_API_KEY", "ELEVENLABS_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY", "DARKPLANNER_API_KEY", "YOUTUBE_API_KEY"].forEach((k) => {
     const el = document.getElementById(`env-${k}`);
     if (el && el.value.trim()) payload[k] = el.value.trim();
   });
@@ -1431,7 +2283,7 @@ window.salvarChavesEnv = async () => {
   try {
     await apiPost("/api/chaves", { chaves: payload });
     await refreshEstado();
-    showToast("Chaves gravadas com segurança no .env!", "ok");
+    showToast("Chaves gravadas com segurança no .env externo (fora do repositório)!", "ok");
     openCivicDrawer("energia");
   } catch (e) {
     showToast(e.message, "err");
@@ -1578,6 +2430,8 @@ window.demolirCasaDrawer = async () => {
 
 /* ==================== Refresh & Event Binding ==================== */
 async function refreshEstado() {
+  if (refreshing) return;
+  refreshing = true;
   try {
     estado = await apiGet("/api/estado");
     renderHUD();
@@ -1586,29 +2440,89 @@ async function refreshEstado() {
     renderHouses();
   } catch (err) {
     console.error(err);
+  } finally {
+    refreshing = false;
   }
 }
 
 function bindEvents() {
   const vp = $("#village-viewport");
-  vp.addEventListener("mousedown", (e) => {
-    if (e.button !== 0) return;
-    isDragging = true;
-    didDrag = false;
-    dragStart = { x: e.clientX - cam.x, y: e.clientY - cam.y };
+  const pointers = new Map();
+  let pinchPrev = null;
+
+  function zoomAt(nextScale, mx, my) {
+    const next = Math.max(ZOOM_STEPS[0], Math.min(ZOOM_STEPS[ZOOM_STEPS.length - 1], nextScale));
+    cam.x = mx - ((mx - cam.x) / cam.scale) * next;
+    cam.y = my - ((my - cam.y) / cam.scale) * next;
+    cam.scale = next;
+    applyCamera();
+  }
+
+  vp.addEventListener("pointerdown", (e) => {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.size === 1) {
+      isDragging = true;
+      didDrag = false;
+      dragStart = { x: e.clientX - cam.x, y: e.clientY - cam.y };
+    } else if (pointers.size === 2) {
+      isDragging = false;
+      for (const id of pointers.keys()) {
+        try {
+          vp.setPointerCapture(id);
+        } catch (_) {}
+      }
+      const [a, b] = Array.from(pointers.values());
+      pinchPrev = {
+        dist: Math.hypot(a.x - b.x, a.y - b.y) || 1,
+        mx: (a.x + b.x) / 2,
+        my: (a.y + b.y) / 2,
+      };
+    }
   });
-  window.addEventListener("mousemove", (e) => {
+
+  vp.addEventListener("pointermove", (e) => {
+    if (!pointers.has(e.pointerId)) return;
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.size === 2 && pinchPrev) {
+      const [a, b] = Array.from(pointers.values());
+      const dist = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+      const mx = (a.x + b.x) / 2;
+      const my = (a.y + b.y) / 2;
+      const rect = vp.getBoundingClientRect();
+      const factor = dist / (pinchPrev.dist || dist);
+      const nextScale = Math.max(ZOOM_STEPS[0], Math.min(2.5, cam.scale * factor));
+      cam.x = mx - rect.left - ((mx - rect.left - cam.x) / cam.scale) * nextScale;
+      cam.y = my - rect.top - ((my - rect.top - cam.y) / cam.scale) * nextScale;
+      cam.x += mx - pinchPrev.mx;
+      cam.y += my - pinchPrev.my;
+      cam.scale = nextScale;
+      pinchPrev = { dist, mx, my };
+      applyCamera();
+      return;
+    }
     if (!isDragging) return;
     const nx = e.clientX - dragStart.x;
     const ny = e.clientY - dragStart.y;
-    if (Math.hypot(nx - cam.x, ny - cam.y) > 4) didDrag = true;
+    if (Math.hypot(nx - cam.x, ny - cam.y) > 4) {
+      didDrag = true;
+      try {
+        vp.setPointerCapture(e.pointerId);
+      } catch (_) {}
+    }
     cam.x = nx;
     cam.y = ny;
     applyCamera();
   });
-  window.addEventListener("mouseup", () => {
-    isDragging = false;
-  });
+
+  const endPointer = (e) => {
+    pointers.delete(e.pointerId);
+    if (pointers.size < 2) pinchPrev = null;
+    if (pointers.size === 0) isDragging = false;
+  };
+  vp.addEventListener("pointerup", endPointer);
+  vp.addEventListener("pointercancel", endPointer);
+
   vp.addEventListener(
     "wheel",
     (e) => {
@@ -1616,18 +2530,53 @@ function bindEvents() {
       const rect = vp.getBoundingClientRect();
       const mx = e.clientX - rect.left;
       const my = e.clientY - rect.top;
-      const factor = e.deltaY < 0 ? 1.1 : 0.9;
-      const nextScale = Math.max(0.28, Math.min(2.0, cam.scale * factor));
-      cam.x = mx - ((mx - cam.x) / cam.scale) * nextScale;
-      cam.y = my - ((my - cam.y) / cam.scale) * nextScale;
-      cam.scale = nextScale;
-      applyCamera();
+      const next = e.deltaY < 0
+        ? ZOOM_STEPS.find((s) => s > cam.scale + 0.01) || ZOOM_STEPS[ZOOM_STEPS.length - 1]
+        : [...ZOOM_STEPS].reverse().find((s) => s < cam.scale - 0.01) || ZOOM_STEPS[0];
+      zoomAt(next, mx, my);
     },
     { passive: false }
   );
 
+  const ro = new ResizeObserver(() => {
+    const rect = vp.getBoundingClientRect();
+    if (vp._lastW && vp._lastH) {
+      cam.x += (rect.width - vp._lastW) / 2;
+      cam.y += (rect.height - vp._lastH) / 2;
+    }
+    vp._lastW = rect.width;
+    vp._lastH = rect.height;
+    applyCamera();
+  });
+  ro.observe(vp);
+  requestAnimationFrame(() => {
+    const r = vp.getBoundingClientRect();
+    vp._lastW = r.width;
+    vp._lastH = r.height;
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    closeDrawer();
+    closeCenterModal();
+    $("#brain-overlay").classList.add("hidden");
+  });
+
+  $("#village-svg").addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    const el = e.target.closest("[data-role],[data-widget],[data-civic],[data-toggle-casa],[data-new-house]");
+    if (!el) return;
+    e.preventDefault();
+    el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+  });
+
   $("#village-svg").addEventListener("click", async (e) => {
     if (didDrag) return;
+    const houseGroup = e.target.closest("[data-house]");
+    if (houseGroup && document.body.classList.contains("zoom-far")) {
+      focusHouse(houseGroup.getAttribute("data-house"));
+      return;
+    }
     const lamp = e.target.closest("[data-toggle-casa]");
     if (lamp) {
       const slug = lamp.getAttribute("data-toggle-casa");
@@ -1681,23 +2630,47 @@ function bindEvents() {
   $("#badge-mode").addEventListener("click", () => openCivicDrawer("energia"));
   $("#btn-enquadrar").addEventListener("click", fitToScreen);
   $("#btn-luzes").addEventListener("click", () => {
-    lightsOff = !lightsOff;
-    $("#night-overlay").classList.toggle("hidden", !lightsOff);
+    nightManual = true;
+    applyNight(!lightsOff);
   });
-  $("#btn-censura").addEventListener("click", async () => {
-    await apiPost("/api/config/tema", { modo_gravacao: !isCensored() });
-    await refreshEstado();
+  $("#btn-censura").addEventListener("click", (e) => {
+    withBusy(e.currentTarget, async () => {
+      try {
+        await apiPost("/api/config/tema", { modo_gravacao: !isCensored() });
+        await refreshEstado();
+        showToast(isCensored() ? "Censura ligada." : "Censura desligada.", "info");
+      } catch (err) {
+        showToast(err.message, "err");
+      }
+    });
   });
-  $("#btn-operario").addEventListener("click", async () => {
-    const next = estado?.operario_ligado ? "desligar" : "ligar";
-    await apiPost("/api/operario", { acao: next });
-    await refreshEstado();
-    showToast(next === "ligar" ? "Operário da Vila LIGADO!" : "Operário desligado.", next === "ligar" ? "ok" : "info");
+  $("#btn-operario").addEventListener("click", (e) => {
+    withBusy(e.currentTarget, async () => {
+      try {
+        const next = estado?.operario_ligado ? "desligar" : "ligar";
+        await apiPost("/api/operario", { acao: next });
+        await refreshEstado();
+        const ligado = Boolean(estado?.operario_ligado);
+        showToast(ligado ? "Operário da Vila LIGADO!" : "Operário desligado.", ligado ? "ok" : "info");
+      } catch (err) {
+        showToast(err.message, "err");
+      }
+    });
   });
-  $("#btn-ciclo-unico").addEventListener("click", async () => {
-    const res = await apiPost("/api/operario", { acao: "rodar_uma" });
-    await refreshEstado();
-    showToast(`1 ciclo executado (${(res.resultados || []).length} tarefa(s) processada(s)).`, "ok");
+  $("#btn-ciclo-unico").addEventListener("click", (e) => {
+    withBusy(
+      e.currentTarget,
+      async () => {
+        try {
+          const res = await apiPost("/api/operario", { acao: "rodar_uma" });
+          await refreshEstado();
+          showToast(`1 ciclo executado (${(res.resultados || []).length} tarefa(s) processada(s)).`, "ok");
+        } catch (err) {
+          showToast(err.message, "err");
+        }
+      },
+      "Rodando..."
+    );
   });
   $("#btn-toggle-activity").addEventListener("click", () => {
     const hidden = $("#activity-list").classList.toggle("hidden");
@@ -1716,17 +2689,42 @@ function bindEvents() {
   });
   $("#brain-hist-select").addEventListener("change", async (e) => {
     activeBrainConvId = e.target.value;
-    await loadBrainHistory();
+    await loadBrainHistory(!activeBrainConvId);
   });
-  $("#brain-send").addEventListener("click", async () => {
-    const inp = $("#brain-input");
-    const msg = inp.value.trim();
-    if (!msg || !activeBrainCasa) return;
-    inp.value = "";
-    const res = await apiPost("/api/cerebro/mensagem", { casa: activeBrainCasa, conversa_id: activeBrainConvId, mensagem: msg });
-    activeBrainConvId = res.conversa.id;
-    await loadBrainHistory();
-    await refreshEstado();
+  $("#brain-new-conv")?.addEventListener("click", async () => {
+    activeBrainConvId = "";
+    await loadBrainHistory(true);
+    $("#brain-input")?.focus();
+  });
+  $("#brain-send").addEventListener("click", () => {
+    withBusy(
+      "#brain-send",
+      async () => {
+        const inp = $("#brain-input");
+        const msg = inp.value.trim();
+        if (!msg || !activeBrainCasa) {
+          showToast("Escolha o canal e escreva uma mensagem.", "warn");
+          return;
+        }
+        const box = $("#brain-messages");
+        const temp = document.createElement("div");
+        temp.className = "brain-bubble cerebro brain-thinking";
+        temp.textContent = "Pensando...";
+        box.appendChild(temp);
+        box.scrollTop = box.scrollHeight;
+        try {
+          const res = await apiPost("/api/cerebro/mensagem", { casa: activeBrainCasa, conversa_id: activeBrainConvId, mensagem: msg });
+          activeBrainConvId = res.conversa.id;
+          inp.value = "";
+          await loadBrainHistory();
+          await refreshEstado();
+        } catch (err) {
+          temp.remove();
+          showToast(err.message, "err");
+        }
+      },
+      "Pensando..."
+    );
   });
   $("#brain-input").addEventListener("keydown", (e) => {
     if (e.key === "Enter") $("#brain-send").click();
@@ -1737,19 +2735,33 @@ function bindEvents() {
     ["#brain-send-medico", "mandar_medico", "Pedido agendado no Consultório!"],
     ["#brain-save-close", "encerrar_guardar", "Conversa guardada na memória da casa!"],
   ].forEach(([sel, acao, msg]) => {
-    $(sel).addEventListener("click", async () => {
-      await apiPost("/api/cerebro/acao", { casa: activeBrainCasa, conversa_id: activeBrainConvId, acao });
-      await refreshEstado();
-      showToast(msg, "ok");
-      if (acao === "encerrar_guardar") $("#brain-overlay").classList.add("hidden");
+    $(sel).addEventListener("click", async (e) => {
+      try {
+        await withBusy(e.currentTarget, () =>
+          apiPost("/api/cerebro/acao", { casa: activeBrainCasa, conversa_id: activeBrainConvId, acao })
+        );
+        await refreshEstado();
+        showToast(msg, "ok");
+        if (acao === "encerrar_guardar") $("#brain-overlay").classList.add("hidden");
+      } catch (err) {
+        showToast(err.message, "err");
+      }
     });
   });
   $("#brain-minimize").addEventListener("click", () => $("#brain-overlay").classList.add("hidden"));
   $("#brain-close").addEventListener("click", () => $("#brain-overlay").classList.add("hidden"));
 }
 
+applyNight(isNightHour());
 bindEvents();
-window.addEventListener("resize", fitToScreen);
 refreshEstado().then(() => requestAnimationFrame(fitToScreen));
-setInterval(refreshEstado, 3000);
+setInterval(() => {
+  if (!document.hidden) refreshEstado();
+}, 3000);
+setInterval(() => {
+  if (!nightManual) applyNight(isNightHour());
+}, 60000);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) refreshEstado();
+});
 requestAnimationFrame(animateCars);

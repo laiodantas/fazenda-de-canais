@@ -100,7 +100,7 @@ Depois crie o projeto com `python ferramentas/novo_projeto.py "<título>" --idio
 - Escreva `05-entrega/publicacao.md` no idioma do vídeo, usando `modelos/publicacao_modelo.md`: 3 títulos, descrição com capítulos (tempos de `02-audio/tempos.json`) e créditos, tags e 2 ideias de capa.
   **Mostre as ideias de capa para aprovação antes de gerar qualquer imagem.**
 - Copie `02-audio/legenda.srt` para `05-entrega/`.
-- Pergunte se pode limpar os temporários (`python ferramentas/limpar.py --projeto P --sim`). Mídia e vídeo só se apagam com pedido explícito.
+- Pergunte se pode limpar os temporários (`python ferramentas/limpar.py --projeto P --apagar`, envia para a Lixeira). Mídia e vídeo só se apagam com pedido explícito.
 - Registre em `conhecimento/licoes.md` o que deu certo e o que deu errado, em 3 a 6 linhas, com data.
 
 ## Ensinar mais coisas à skill (a pessoa pode pedir a qualquer momento)

@@ -1,4 +1,0 @@
-2026-12-07 | Estaleiro | Navio-Escola (Teste) fundado no QG MarineFord para validação do fluxo.
-2026-12-07 | roteirista | Roteiro estruturado salvo em 01-Roteiro/roteiro.md.
-2026-12-07 | auditor | Auditoria concluída com nota 6.5/10.
-2026-12-07 | auditor | Auditoria concluída com nota 6.5/10.

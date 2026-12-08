@@ -31,8 +31,9 @@
       <button id="btn-novo-canal" class="hud-pill dark">+ Canal</button>
       <button id="btn-operario" class="hud-pill dark" title="Ligar/Desligar operário automático">Operário: OFF</button>
       <button id="btn-ciclo-unico" class="hud-pill dark" title="Executar 1 rodada agora">▶ 1 Ciclo</button>
-      <button id="btn-luzes" class="hud-pill dark">Luzes</button>
+      <button id="btn-luzes" class="hud-pill dark">🌙 Noite</button>
       <button id="btn-enquadrar" class="hud-pill dark">Enquadrar</button>
+      <span id="zoom-label" title="Zoom atual">100%</span>
       <button id="btn-config" class="hud-pill dark">Config.</button>
     </div>
   </header>
@@ -50,17 +51,26 @@
     <!-- Interactive Pan & Zoom Village Map -->
     <main id="village-viewport">
       <div class="map-hint">
-        Arraste para mover · roda do mouse para zoom · clique numa casa, funcionário, lab ou na sala de energia
+        Arraste para mover · roda ou pinça para zoom · afaste para ver os telhados · clique numa casa, funcionário ou prédio
       </div>
 
-      <svg id="village-svg" xmlns="http://www.w3.org/2000/svg" shape-rendering="geometricPrecision">
+      <svg id="village-svg" xmlns="http://www.w3.org/2000/svg" shape-rendering="crispEdges" role="group" aria-label="Mapa interativo da Vila dos Canais">
         <defs>
-          <pattern id="grass-pattern" width="48" height="48" patternUnits="userSpaceOnUse">
-            <rect width="48" height="48" fill="#52a33d"/>
-            <rect x="6" y="8" width="4" height="4" fill="#63b84c"/>
-            <rect x="28" y="18" width="4" height="4" fill="#469132"/>
-            <rect x="16" y="34" width="4" height="4" fill="#63b84c"/>
-            <rect x="38" y="38" width="3" height="3" fill="#f472b6" opacity="0.7"/>
+          <pattern id="grass-pattern" width="96" height="96" patternUnits="userSpaceOnUse">
+            <rect width="96" height="96" fill="#55a044"/>
+            <rect x="12" y="18" width="4" height="4" fill="#63b84c"/>
+            <rect x="60" y="34" width="3" height="3" fill="#4a8f3b"/>
+            <rect x="34" y="70" width="4" height="4" fill="#63b84c"/>
+            <rect x="80" y="82" width="3" height="3" fill="#469132"/>
+            <rect x="74" y="10" width="3" height="2" fill="#6cc25a" opacity=".7"/>
+          </pattern>
+          <pattern id="grass-decor" width="110" height="110" patternUnits="userSpaceOnUse">
+            <rect width="110" height="110" fill="transparent"/>
+            <rect x="20" y="32" width="6" height="3" rx="1" fill="#7bc96a" opacity=".45"/>
+            <rect x="70" y="60" width="5" height="2" rx="1" fill="#7bc96a" opacity=".4"/>
+            <rect x="42" y="88" width="7" height="3" rx="1" fill="#4a8f3b" opacity=".5"/>
+            <circle cx="94" cy="20" r="2" fill="#f9a8d4" opacity=".45"/>
+            <circle cx="48" cy="98" r="1.8" fill="#fde047" opacity=".35"/>
           </pattern>
           <pattern id="wood-floor" width="24" height="24" patternUnits="userSpaceOnUse">
             <rect width="24" height="24" fill="#a87448"/>
@@ -80,6 +90,7 @@
 
         <g id="world-transform">
           <rect id="meadow-bg" x="-800" y="-600" width="4200" height="3600" fill="url(#grass-pattern)"/>
+          <rect id="meadow-decor" x="-800" y="-600" width="4200" height="3600" fill="url(#grass-decor)" pointer-events="none"/>
           <g id="roads-layer"></g>
           <g id="cars-layer"></g>
           <g id="civic-layer"></g>
@@ -100,27 +111,38 @@
         <div id="activity-header">
           <span>Atividade</span>
           <span id="activity-latest" class="activity-latest">Aguardando ordens...</span>
-          <button id="btn-toggle-activity" class="mini-btn">—</button>
+          <button id="btn-toggle-activity" class="mini-btn" aria-label="Expandir ou recolher atividade">—</button>
         </div>
         <div id="activity-list" class="hidden"></div>
+      </div>
+
+      <!-- Legenda de estados dos funcionários -->
+      <div id="map-legend" aria-label="Legenda de estados">
+        <span class="lg"><span class="dot" style="background:#38bdf8"></span>Trabalhando</span>
+        <span class="lg"><span class="dot" style="background:#f59e0b"></span>Seu OK</span>
+        <span class="lg"><span class="dot" style="background:#f97316"></span>Revisar</span>
+        <span class="lg"><span class="dot" style="background:#64748b"></span>Na fila</span>
+        <span class="lg"><span class="dot" style="background:#ef4444"></span>Falhou</span>
+        <span class="lg"><span class="dot" style="background:#22c55e"></span>Livre</span>
+        <span class="lg"><span class="dot" style="background:#334155"></span>Pausado</span>
       </div>
     </main>
 
     <!-- Right-Side Slide-Over Inspector Drawer -->
-    <aside id="inspector-drawer" class="hidden">
+    <aside id="inspector-drawer" class="hidden" role="dialog" aria-modal="true" aria-label="Inspetor da vila">
       <div class="drawer-head">
         <div>
           <h2 id="drawer-title">Inspetor</h2>
           <span id="drawer-sub" class="drawer-sub"></span>
         </div>
-        <button id="drawer-close" class="mini-btn">✕</button>
+        <button id="drawer-close" class="mini-btn" aria-label="Fechar inspetor">✕</button>
       </div>
       <div id="drawer-body" class="drawer-body"></div>
     </aside>
   </div>
 
   <!-- Full-Screen Grande Cérebro Overlay -->
-  <div id="brain-overlay" class="hidden">
+  <div id="brain-overlay" class="hidden" role="dialog" aria-modal="true" aria-label="Grande Cérebro">
     <div class="brain-topbar">
       <div class="brain-top-left">
         <span class="brain-title">🧠 Grande Cérebro</span>
@@ -128,6 +150,7 @@
         <select id="brain-hist-select">
           <option value="">Conversas anteriores (0)</option>
         </select>
+        <button id="brain-new-conv" class="hud-pill dark" title="Iniciar uma conversa limpa para este canal">+ Nova conversa</button>
       </div>
       <div class="brain-top-right">
         <button id="brain-send-pauteiro" class="hud-pill dark">Enviar tudo ao Pauteiro</button>
@@ -150,14 +173,14 @@
   </div>
 
   <!-- Centered Modal (only for + Canal / Config / Video TV Player) -->
-  <div id="center-modal" class="hidden">
+  <div id="center-modal" class="hidden" role="dialog" aria-modal="true" aria-label="Configuração">
     <div class="center-modal-box">
       <div class="drawer-head">
         <div>
           <h2 id="cmodal-title">Configuração</h2>
           <span id="cmodal-sub" class="drawer-sub"></span>
         </div>
-        <button id="cmodal-close" class="mini-btn">✕</button>
+        <button id="cmodal-close" class="mini-btn" aria-label="Fechar configuração">✕</button>
       </div>
       <div id="cmodal-body" class="drawer-body"></div>
     </div>

@@ -1,0 +1,3 @@
+# Dependências do painel Vila dos Canais (o kit de vídeo tem o próprio requirements.txt)
+edge-tts>=6.1.0
+send2trash>=1.8.0

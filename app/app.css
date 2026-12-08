@@ -230,6 +230,7 @@ body {
   overflow: hidden;
   cursor: grab;
   background: #469132;
+  touch-action: none;
 }
 
 #village-viewport:active { cursor: grabbing; }
@@ -238,6 +239,8 @@ body {
   width: 100%;
   height: 100%;
   display: block;
+  shape-rendering: crispEdges;
+  touch-action: none;
 }
 
 .map-hint {
@@ -280,12 +283,142 @@ body {
   animation: blinkAmber 0.9s infinite;
 }
 
-@keyframes npcBounce {
-  0%, 100% { transform: translateY(0px); }
-  50% { transform: translateY(-3px); }
+@keyframes npcBreathe {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-1px); }
+}
+@keyframes npcType {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-1.5px); }
+}
+@keyframes npcWave {
+  0%, 100% { transform: translateY(0); }
+  40% { transform: translateY(-2px); }
+}
+@keyframes npcFail {
+  0%, 100% { transform: translateX(0); }
+  25% { transform: translateX(-1px); }
+  75% { transform: translateX(1px); }
+}
+@keyframes npcSleep {
+  0%, 100% { transform: translateY(0) rotate(0deg); }
+  50% { transform: translateY(1px) rotate(-1deg); }
+}
+@keyframes armType {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-1.5px); }
+}
+@keyframes waveArm {
+  0%, 100% { transform: rotate(0deg); }
+  50% { transform: rotate(-14deg); }
+}
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+@keyframes balloonPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: .55; }
+}
+@keyframes screenGlow {
+  0%, 100% { opacity: 1; }
+  50% { opacity: .68; }
+}
+@keyframes screenFail {
+  0%, 100% { opacity: 1; }
+  50% { opacity: .3; }
+}
+@keyframes winGlow {
+  0%, 100% { opacity: 1; }
+  50% { opacity: .78; }
+}
+@keyframes ledBlink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: .18; }
+}
+@keyframes waterPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: .55; }
+}
+@keyframes ecg {
+  to { stroke-dashoffset: -90; }
+}
+@keyframes smoke {
+  0% { opacity: 0; }
+  30% { opacity: .7; }
+  100% { opacity: 0; }
 }
 
-.npc-active { animation: npcBounce 0.65s ease-in-out infinite; }
+.npc-sprite {
+  transform-box: fill-box;
+  transform-origin: 50% 100%;
+  pointer-events: none;
+}
+.npc-breathe { animation: npcBreathe 3s ease-in-out infinite; }
+.npc-type { animation: npcType .45s steps(2) infinite; }
+.npc-wave { animation: npcWave 1.4s ease-in-out infinite; }
+.npc-fail { animation: npcFail .9s ease-in-out infinite; }
+.npc-sleep { animation: npcSleep 3.6s ease-in-out infinite; }
+
+.arm-l, .arm-r { transform-box: fill-box; transform-origin: center; }
+.npc-type .arm-l { animation: armType .45s steps(2) infinite; }
+.npc-type .arm-r { animation: armType .45s steps(2) infinite reverse; }
+.arm-wave {
+  transform-box: fill-box;
+  transform-origin: 50% 100%;
+  animation: waveArm 1.2s ease-in-out infinite;
+}
+
+.state-balloon { pointer-events: none; }
+.balloon-wait { animation: balloonPulse 1.1s ease-in-out infinite; }
+.balloon-fail { animation: balloonPulse .7s ease-in-out infinite; }
+
+.screen-work { animation: screenGlow 1.4s ease-in-out infinite; }
+.screen-wait { animation: blinkAmber .9s infinite; }
+.screen-fail { animation: screenFail .8s infinite; }
+.screen-work ~ .screen-lines rect { animation: screenGlow 1.1s ease-in-out infinite; }
+.screen-work ~ .screen-lines rect:nth-child(2) { animation-delay: .2s; }
+.screen-work ~ .screen-lines rect:nth-child(3) { animation-delay: .4s; }
+
+.house-window .win-work { animation: winGlow 2.2s ease-in-out infinite; }
+.house-window .win-wait { animation: blinkAmber 1s infinite; }
+.house-window .win-fail { animation: screenFail .9s infinite; }
+.house-window .win-queue { opacity: .85; }
+
+.turbine-spin { transform-box: fill-box; transform-origin: center; animation: spin 3.6s linear infinite; }
+.fan-spin { transform-box: fill-box; transform-origin: center; animation: spin 1.1s linear infinite; }
+.water-jets { animation: waterPulse 1.8s ease-in-out infinite; }
+.ecg-line { stroke-dasharray: 60; animation: ecg 1.4s linear infinite; }
+.led-a { animation: ledBlink 1.2s steps(2) infinite; }
+.led-b { animation: ledBlink 1.8s steps(2) infinite; }
+.led-c { animation: ledBlink .9s steps(2) infinite; }
+.smoke { animation: smoke 2.4s ease-out infinite; }
+.smoke-b { animation-delay: 1.2s; }
+
+.house-far { display: none; }
+body.zoom-far .house-close { display: none; }
+body.zoom-far .house-far { display: block; }
+body.zoom-far .civic-label { display: none; }
+body.zoom-far .civic-npc { display: none; }
+
+.lamp-glow { opacity: .12; }
+.lamp-core { opacity: 1; }
+body.night-mode .lamp-glow { opacity: .9; }
+.car-light { display: none; }
+body.night-mode .car-light { display: block; }
+body.night-mode .win-work { filter: drop-shadow(0 0 6px #fde047); }
+body.night-mode .win-wait { filter: drop-shadow(0 0 7px #fbbf24); }
+body.night-mode .win-queue { filter: drop-shadow(0 0 5px #60a5fa); }
+body.night-mode .win-fail { filter: drop-shadow(0 0 6px #ef4444); }
+body.night-mode #night-overlay {
+  background: radial-gradient(circle at 50% 42%, rgba(15, 23, 42, 0.4), rgba(2, 6, 23, 0.72));
+}
+
+.clickable-node:focus-visible, .lamp-rocker:focus-visible {
+  outline: none;
+  filter: drop-shadow(0 0 5px #fde047);
+}
+
+.civic-label { pointer-events: none; }
 
 /* Activity Bar */
 #activity-bar {
@@ -632,3 +765,66 @@ body.censura-on .blur-media { filter: blur(10px); }
   margin-top: 6px;
 }
 
+
+/* ===== Legibilidade e clima de jogo ===== */
+:root { --font-game: "Lucida Console", "Consolas", monospace; }
+
+.brand-title { font-family: var(--font-game); letter-spacing: .03em; }
+#hud-top { background: linear-gradient(#0b1120, #0a0f1c); }
+.hud-pill { font-size: 12px; padding: 5px 9px; border-radius: 6px; }
+.hud-pill:disabled { cursor: wait; }
+.kpi-strip { font-size: 12px; }
+.map-hint { font-size: 12px; }
+.sb-group-head { font-size: 11.5px; }
+.sb-row { font-size: 12.5px; }
+.drawer-body { font-size: 13px; }
+.drawer-head h2 { font-family: var(--font-game); }
+.card { background: linear-gradient(#162033, #111a2b); border-color: #2b3c57; }
+.card > strong { color: #fde68a; letter-spacing: .01em; }
+
+#map-legend {
+  position: absolute;
+  right: 14px;
+  bottom: 12px;
+  z-index: 11;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 10px;
+  max-width: 340px;
+  background: rgba(11, 17, 32, 0.9);
+  border: 1px solid #334155;
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 11px;
+  color: #cbd5e1;
+}
+#map-legend .lg { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
+#map-legend .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; border: 1px solid rgba(0, 0, 0, .4); }
+#zoom-label { font-family: var(--font-game); font-size: 11px; color: #fbbf24; padding: 0 3px; }
+.brain-thinking { opacity: .7; font-style: italic; animation: balloonPulse 1.2s infinite; }
+.toast { font-size: 12.5px; }
+.toast.err { border-left-width: 5px; }
+
+@media (max-width: 900px) {
+  #sidebar { width: 190px; }
+  #map-legend { display: none; }
+  .map-hint { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .001ms !important;
+  }
+}
+
+@media (max-width: 1100px) {
+  #inspector-drawer {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    box-shadow: -12px 0 28px rgba(0, 0, 0, 0.45);
+  }
+}

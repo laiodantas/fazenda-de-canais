@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import pipeline_hibrido
 from storage import BASE_DIR, CANAIS_DIR, DADOS_DIR, now_iso, safe_slug, write_json
 
 CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
@@ -55,9 +56,12 @@ def coletar_outliers_canais(urls: list[str], casa_slug: str, limite_por_canal: i
     erros: list[str] = []
     canais_lidos = 0
 
+    ytdlp = pipeline_hibrido.resolve_cli_prefix("yt-dlp")
+    if not ytdlp:
+        return {"ok": False, "erro": "yt-dlp não encontrado no PATH."}
+
     for url in limpas[:10]:
-        cmd = [
-            "yt-dlp",
+        cmd = ytdlp + [
             "--flat-playlist",
             "--dump-json",
             "--no-warnings",

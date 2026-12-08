@@ -1,2 +1,0 @@
-- Cada vídeo deve abrir com gancho forte nos primeiros 20 segundos sem entregar a resposta imediata.
-- Sempre conferir licenças comerciais no creditos.csv antes da montagem final.

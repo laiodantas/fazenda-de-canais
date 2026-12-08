@@ -4,9 +4,18 @@ Painel-jogo local em formato de vila 2D (estilo sala aberta pixel-art) para oper
 
 ---
 
-## 1. Como abrir
+## 1. Como instalar em outro PC (clone do GitHub) e abrir
+- Rode **`powershell -NoProfile -ExecutionPolicy Bypass -File .\preparar_casa.ps1`** para criar as pastas locais (`dados/`, `memoria/`, `canais/`, `correio/`, `relatorios/`) e o `.env` externo em `%APPDATA%\VilaDeCanais\.env`.
+- Crie o ambiente Python e instale as dependências:
+  ```powershell
+  python -m venv .venv
+  .\.venv\Scripts\Activate.ps1
+  python -m pip install -r requirements.txt
+  python doctor.py
+  ```
+- Autentique seus CLIs (`opencode`, `codex`, `claude`) e configure suas chaves de API pelo painel em **Config. / Energia** (salvas fora do repositório).
 - Dê dois cliques em **`Abrir MarineFord.bat`** ou rode `python vila.py` dentro da pasta `VilaDeCanais`.
-- Acesse **`http://127.0.0.1:4790`** no navegador (restrito ao seu PC).
+- Acesse **`http://127.0.0.1:4790`** no navegador (restrito ao seu PC, com proteção de origem e token CSRF).
 
 ---
 
