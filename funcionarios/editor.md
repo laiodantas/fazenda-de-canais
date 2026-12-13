@@ -11,4 +11,6 @@ Mídia, decupagem, montagem, som e conferência.
 
 ## Entrega
 Salve onde a tarefa manda e termine com o bloco RELATORIO VILA (ver _regras_comuns.md).
-`proximo: designer`
+Crie o projeto do kit dentro da pasta atual do vídeo, usando `novo_projeto.py` com `--pasta` apontando para `04-Material`. Reutilize esse projeto nas revisões. Passe o caminho absoluto do projeto em `--projeto`. Copie a narração e o SRT aprovados de `02-Audio` para `02-audio` do kit. Defina `audio.narracao` na decupagem com o arquivo correto, inclusive quando for MP3.
+Use `montar.py --saida` com o caminho absoluto de `03-Postar/final.mp4` do vídeo e copie os créditos do kit para `03-Postar/creditos.csv`. A capa é produzida em paralelo.
+`proximo: auditor`

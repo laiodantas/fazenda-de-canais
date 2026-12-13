@@ -15,7 +15,9 @@ from pathlib import Path
 from typing import Any
 
 import energia
+import entrega
 import pipeline_hibrido
+import pesquisador
 from storage import (
     BASE_DIR,
     CANAIS_DIR,
@@ -62,7 +64,7 @@ def detectar_ferramentas() -> dict[str, Any]:
         "python": sys.version.split()[0],
         "ffmpeg": bool(shutil.which("ffmpeg")),
         "ffprobe": bool(shutil.which("ffprobe")),
-        "yt_dlp": bool(shutil.which("yt-dlp")),
+        "yt_dlp": bool(resolve_cli("yt-dlp")),
         "node": bool(shutil.which("node")),
         "opencode": bool(resolve_cli("opencode")),
         "codex": bool(resolve_cli("codex")),
@@ -139,7 +141,9 @@ def _acquire_queue_lock() -> bool:
             except Exception:
                 dono = 0
             if dono == os.getpid():
-                return True
+                return False
+            if not dono and _QUEUE_LOCK_PATH.exists() and time.time() - _QUEUE_LOCK_PATH.stat().st_mtime < 5:
+                return False  # Outro processo ainda pode estar escrevendo o PID.
             if dono and _pid_vivo(dono):
                 return False
             try:
@@ -169,27 +173,25 @@ def _queue_lock_held_by_other() -> bool:
 
 def cancelar_tarefa(tid: str) -> dict[str, Any]:
     """Cancela uma tarefa na fila ou interrompe o subprocesso ativo imediatamente."""
-    with _PROC_LOCK:
-        proc = _ACTIVE_PROCS.get(tid)
-        if proc and proc.poll() is None:
-            _CANCELLED_IDS.add(tid)
-            _kill_process_tree(proc)
-
     encontrou = False
 
     def _mut(data: dict[str, Any]) -> dict[str, Any]:
         nonlocal encontrou
         for t in data.get("tarefas", []):
-            if t.get("id") == tid:
+            if t.get("id") == tid and t.get("estado") in ("fila", "fazendo", "esperando_energia", "aguardando_aprovacao", "parcial"):
                 encontrou = True
-                if t.get("estado") in ("fila", "fazendo", "esperando_energia", "aguardando_aprovacao"):
-                    t["estado"] = "cancelada"
-                    t["fim"] = now_iso()
-                    t["resumo"] = "Tarefa cancelada pelo usuário."
+                t["estado"] = "cancelada"
+                t["fim"] = now_iso()
+                t["resumo"] = "Tarefa cancelada pelo usuário."
         return data
 
     update_json(FILA_PATH, {"tarefas": []}, _mut)
     if encontrou:
+        with _PROC_LOCK:
+            proc = _ACTIVE_PROCS.get(tid)
+            if proc and proc.poll() is None:
+                _CANCELLED_IDS.add(tid)
+                _kill_process_tree(proc)
         _append_live_log(tid, "Tarefa cancelada pelo usuário.")
         append_mensagem(f"Tarefa {tid} cancelada.", tipo="aviso")
     return {"ok": encontrou, "id": tid, "estado": "cancelada" if encontrou else "nao_encontrada"}
@@ -344,6 +346,7 @@ def _policy_for_role(
                 "vila.py": "deny",
                 "operario.py": "deny",
                 "energia.py": "deny",
+                "entrega.py": "deny",
                 "storage.py": "deny",
                 "pesquisador.py": "deny",
                 "pipeline_hibrido.py": "deny",
@@ -411,6 +414,7 @@ def montar_prompt(tarefa: dict[str, Any], casa: dict[str, Any] | None) -> tuple[
 
     extras = []
     if casa:
+        extras.append(f"- Nicho: {casa.get('nicho')} | Idioma: {casa.get('idioma')} | Público: {casa.get('publico')} | Formato: {casa.get('formato')}")
         if papel == "pauteiro":
             refs = "\n".join(f"  - {r}" for r in (casa.get("referencias") or []))
             extras.append(f"- Prompt do Pauteiro: {casa.get('prompt_pauteiro', '')}")
@@ -419,10 +423,11 @@ def montar_prompt(tarefa: dict[str, Any], casa: dict[str, Any] | None) -> tuple[
             if out_json.exists():
                 od = read_json(out_json, {})
                 top = od.get("top_outliers", [])[:10]
-                if top:
+                atuais = {pesquisador.normalizar_url_canal(r) for r in casa.get("referencias", [])}
+                if top and set(od.get("referencias", [])) == atuais:
                     extras.append("- Top Outliers coletados via yt-dlp (dados reais):")
                     for item in top:
-                        extras.append(f"  * [{item.get('outlier_score')}x | {item.get('views')} views] {item.get('titulo')} ({item.get('canal')})")
+                        extras.append(f"  * [{item.get('outlier_score')}x | {item.get('views')} views] {item.get('titulo')} ({item.get('canal')}) {item.get('url')}")
         elif papel == "narrador":
             extras.append(f"- Motor de voz: {casa.get('tts_motor', 'edge-tts')} | Voz: {casa.get('tts_voz', 'pt-BR-AntonioNeural')}")
         elif papel == "auditor":
@@ -452,6 +457,7 @@ def montar_prompt(tarefa: dict[str, Any], casa: dict[str, Any] | None) -> tuple[
             "Lembre-se de finalizar EXATAMENTE com o bloco:",
             "=== RELATORIO VILA ===",
             "status: feito | aguardando_aprovacao | falhou | parcial",
+            *(['temas: [{"titulo":"Título","gancho":"Gancho","duracao":"9 min","forca":4}]'] if papel == "pauteiro" else []),
             "nota: <opcional 0 a 10, para o Auditor>",
             "devolver_para: <opcional: editor|narrador|roteirista|designer>",
             "resumo: <1 a 3 frases para a pessoa>",
@@ -497,12 +503,28 @@ def parse_relatorio(texto: str) -> dict[str, Any]:
     nota_val: float | None = None
     nota_str = fields.get("nota", "")
     if nota_str:
-        nm = re.search(r"(\d+(?:[.,]\d+)?)", nota_str)
+        nm = re.fullmatch(r"(\d+(?:[.,]\d+)?)(?:\s*/\s*10)?", nota_str)
         if nm:
             nota_val = float(nm.group(1).replace(",", "."))
 
+    temas = []
+    if "temas" in fields:
+        try:
+            candidatos = json.loads(fields["temas"])
+            if isinstance(candidatos, list):
+                for tm in candidatos[:30]:
+                    if not isinstance(tm, dict) or not isinstance(tm.get("titulo"), str) or not tm["titulo"].strip():
+                        continue
+                    temas.append({
+                        "titulo": tm["titulo"].strip(), "gancho": str(tm.get("gancho", "")),
+                        "duracao": str(tm.get("duracao", "")),
+                        "forca": tm.get("forca") if tm.get("forca") in range(1, 6) else 3,
+                    })
+        except json.JSONDecodeError:
+            pass
     return {
         "encontrado": True,
+        "temas": temas,
         "status": status,
         "resumo": fields.get("resumo", "Tarefa concluída."),
         "arquivos": arquivos,
@@ -772,8 +794,6 @@ def executar_simulacao(tarefa: dict[str, Any], casa: dict[str, Any] | None) -> t
             {"id": f"t-{int(time.time())}-4", "titulo": f"3 Pistas Reais que Ninguém Ligou Até Hoje ({nicho})", "gancho": "Quando colocadas lado a lado, as datas não batem.", "duracao": "8 min", "forca": 4},
             {"id": f"t-{int(time.time())}-5", "titulo": f"O Experimento Proibido Ligado a {nicho}", "gancho": "Por que os registros sumiram logo após o primeiro teste?", "duracao": "12 min", "forca": 4},
         ]
-        if casa:
-            _salvar_temas_pendentes(casa_slug, temas)
         out = video_pasta / "01-Roteiro" / "pautas_sugeridas.md"
         out.write_text("# Pautas Geradas (Simulação)\n" + "\n".join(f"{i+1}. {t['titulo']}" for i, t in enumerate(temas)), encoding="utf-8")
         arquivos = [str(out.relative_to(BASE_DIR))]
@@ -808,7 +828,7 @@ def executar_simulacao(tarefa: dict[str, Any], casa: dict[str, Any] | None) -> t
         capa = video_pasta / "03-Postar" / "capa_proposta.txt"
         capa.write_text("Opções de texto para capa (Codex + Pillow):\n1. A VERDADE OCULTA\n2. NINGUÉM VIU ISSO\n3. O ARQUIVO PROIBIDO\n", encoding="utf-8")
         arquivos = [str(capa.relative_to(BASE_DIR))]
-        status = "aguardando_aprovacao" if aprov_cfg.get("texto_capa", True) else "feito"
+        status = "aguardando_aprovacao" if aprov_cfg.get("texto_capa", True) and not tarefa.get("finalizar_capa") else "feito"
         proximo = "nenhum"
         resumo = "3 opções de texto e layout de thumbnail preparadas pelo Designer (Codex)."
         pergunta = "" if status == "feito" else "Escolha o texto da thumbnail."
@@ -824,22 +844,20 @@ def executar_simulacao(tarefa: dict[str, Any], casa: dict[str, Any] | None) -> t
         resumo = f"Auditoria concluída com nota {nota_sim}/10."
         pergunta = "" if status == "feito" else "Liberar entrega para o Carteiro?"
     elif papel == "carteiro":
-        pkg_dir = CORREIO_DIR / casa_slug / video_pasta.name
+        pkg_dir = CORREIO_DIR / casa_slug / f"sim-{video_pasta.parent.name}-{video_pasta.name}"
         pkg_dir.mkdir(parents=True, exist_ok=True)
         pkg = pkg_dir / "PACOTE.md"
         pkg.write_text(
-            f"# Pacote Pronto — {casa_slug} ({video_pasta.name})\n\n"
+            f"# Simulação sem vídeo — {casa_slug} ({video_pasta.name})\n\n"
             "- **Título:** O Segredo Oculto que Quase Ninguém Nota\n"
             "- **Descrição:** Documentário produzido na Vila dos Canais.\n"
             "- **Tags:** historia, curiosidades, documentario\n"
             "- **Pasta origem:** `" + str(video_pasta.relative_to(BASE_DIR)) + "`\n",
             encoding="utf-8",
         )
-        if casa:
-            _incrementar_entregas(casa_slug)
         arquivos = [str(pkg.relative_to(BASE_DIR))]
         proximo = "nenhum"
-        resumo = f"Pacote entregue no Correio ({pkg_dir.name})."
+        resumo = f"Simulação concluída no Correio ({pkg_dir.name}). Nenhum MP4 foi gerado."
     elif papel == "organizador":
         org = video_pasta / "03-Postar" / "plano_publicacao.md"
         org.write_text("# Plano de Publicação (Organizador)\n- Agendamento, playlist, comentário fixado e comunidade prontos.\n", encoding="utf-8")
@@ -874,6 +892,8 @@ def executar_simulacao(tarefa: dict[str, Any], casa: dict[str, Any] | None) -> t
     ]
     if nota_line:
         block.append(nota_line)
+    if papel == "pauteiro":
+        block.append("temas: " + json.dumps(temas, ensure_ascii=False))
     if devolver_line:
         block.append(devolver_line)
     block.extend(
@@ -910,6 +930,8 @@ def enfileirar_tarefa(
     pai: str | None = None,
     video_pasta: str | None = None,
     tentativa_auditoria: int = 0,
+    finalizar_capa: bool = False,
+    retomar_auditoria: bool = False,
 ) -> dict[str, Any]:
     catalogo = _carregar_catalogo()
     cfg = read_json(CONFIG_PATH, {})
@@ -959,6 +981,8 @@ def enfileirar_tarefa(
             "pai": pai,
             "video_pasta": vp,
             "tentativa_auditoria": int(tentativa_auditoria),
+            "finalizar_capa": finalizar_capa,
+            "retomar_auditoria": retomar_auditoria,
         }
         tarefas.append(item)
         created.update(item)
@@ -983,6 +1007,12 @@ def disparar_proximos_apos_conclusao(tarefa: dict[str, Any], prox: str) -> None:
     vp = tarefa.get("video_pasta")
     tent = int(tarefa.get("tentativa_auditoria", 0))
     prox = (prox or "").strip().lower()
+
+    if papel == "pauteiro" and casa_slug and tarefa.get("tema_auto"):
+        tema = tarefa["tema_auto"]
+        enfileirar_tarefa(casa_slug, "roteirista", f"Escrever roteiro sobre {tema['titulo']}. Gancho: {tema['gancho']}",
+                          pai=tarefa["id"], video_pasta=vp, tentativa_auditoria=tent)
+        return
 
     if papel == "roteirista" and casa_slug:
         if prox in ("dono", "nenhum"):
@@ -1030,7 +1060,11 @@ def _processar_com_seguranca(tarefa: dict[str, Any]) -> dict[str, Any]:
 def processar_tarefa(tarefa: dict[str, Any]) -> dict[str, Any]:
     """Executa tarefa, suporta modo híbrido Python, cancelamento e loop automático do Auditor."""
     tid = tarefa["id"]
-    if _is_cancelled(tid):
+    def cancelada() -> bool:
+        return _is_cancelled(tid) or any(t["id"] == tid and t["estado"] == "cancelada"
+                                         for t in read_json(FILA_PATH, {}).get("tarefas", []))
+
+    if cancelada():
         return {"id": tid, "estado": "cancelada", "resumo": "Cancelada antes de iniciar."}
 
     cfg = read_json(CONFIG_PATH, {})
@@ -1061,6 +1095,23 @@ def processar_tarefa(tarefa: dict[str, Any]) -> dict[str, Any]:
     if modo == "simulacao":
         code, raw_text, custo = executar_simulacao(tarefa, casa)
         motor_usado = f"{motor} (simulação)"
+    elif papel == "carteiro":
+        motor_usado, custo = "hibrido_python (correio)", 0.0
+        try:
+            pai = next((t for t in read_json(FILA_PATH, {}).get("tarefas", []) if t["id"] == tarefa.get("pai")), {})
+            if (not casa or pai.get("papel") != "auditor" or pai.get("estado") != "feito"
+                    or pai.get("casa") != casa_slug or pai.get("video_pasta") != tarefa.get("video_pasta")
+                    or pai.get("nota") is None or pai.get("proximo") != "carteiro"
+                    or "simulação" in pai.get("motor_usado", "")):
+                raise ValueError("O Carteiro exige auditoria real aprovada para o mesmo vídeo.")
+            destino = entrega.empacotar(BASE_DIR / tarefa["video_pasta"], CORREIO_DIR / casa_slug)
+            _incrementar_entregas(casa_slug)
+            code = 0
+            raw_text = ("=== RELATORIO VILA ===\nstatus: feito\n"
+                        f"resumo: Pacote validado e entregue em {destino.name}.\n"
+                        f"arquivos: {destino.relative_to(BASE_DIR) / 'final.mp4'}\nproximo: nenhum\n=== FIM ===")
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            code, raw_text = 1, f"Entrega bloqueada: {exc}"
     elif hibrido and papel == "narrador" and casa and (casa.get("tts_motor") or "edge-tts").lower() in ("edge", "edge-tts"):
         _append_live_log(tid, "Executando Pipeline Híbrido (Edge TTS local, 0 tokens)...")
         vp = BASE_DIR / tarefa["video_pasta"] if tarefa.get("video_pasta") else (_proximo_video_pasta(casa) if casa else BASE_DIR / f"canais/{casa_slug}/{time.strftime('%Y-%m')}/001")
@@ -1147,7 +1198,7 @@ def processar_tarefa(tarefa: dict[str, Any]) -> dict[str, Any]:
                     )
                 motor_usado = reserva
 
-    if _is_cancelled(tid):
+    if cancelada():
         with _PROC_LOCK:
             _CANCELLED_IDS.discard(tid)
         return {"id": tid, "estado": "cancelada", "resumo": "Tarefa cancelada pelo usuário."}
@@ -1156,15 +1207,47 @@ def processar_tarefa(tarefa: dict[str, Any]) -> dict[str, Any]:
     if code != 0 and LIMIT_PATTERNS.search(raw_text or ""):
         novo_estado = "esperando_energia"
         parsed["resumo"] = "Limite temporário do motor atingido; aguardando energia para tentar novamente."
-    elif code != 0 and not parsed["encontrado"]:
+    elif code != 0:
         novo_estado = "falhou"
         parsed["resumo"] = (raw_text or "Falha ao executar CLI.").strip()[:300]
     else:
         novo_estado = parsed["status"]
 
+    aprovacoes = cfg.get("aprovacoes", {})
+    if casa and novo_estado in ("feito", "aguardando_aprovacao"):
+        if papel == "pauteiro":
+            temas = parsed.get("temas", [])
+            for i, tema in enumerate(temas, 1):
+                tema["id"] = f"{tid}-{i}"
+            if not temas:
+                novo_estado = "parcial"
+                parsed["resumo"] = "O Pauteiro não enviou temas válidos. Solicite um ajuste."
+            elif not casa.get("automatico") and aprovacoes.get("tema", True):
+                novo_estado = "aguardando_aprovacao"
+                _salvar_temas_pendentes(casa_slug, temas)
+            elif novo_estado == "feito":
+                tarefa["tema_auto"] = temas[0]
+            else:
+                _salvar_temas_pendentes(casa_slug, temas)
+        elif papel == "roteirista" and aprovacoes.get("roteiro", True):
+            novo_estado = "aguardando_aprovacao"
+        elif papel == "editor":
+            parsed["proximo"] = "auditor"
+        elif papel == "designer":
+            if aprovacoes.get("texto_capa", True) and not tarefa.get("finalizar_capa"):
+                novo_estado = "aguardando_aprovacao"
+            parsed["proximo"] = "auditor" if tarefa.get("retomar_auditoria") else "nenhum"
+        elif papel == "auditor":
+            parsed["proximo"] = "carteiro"
+            if parsed["nota"] is None or not 0 <= parsed["nota"] <= 10:
+                novo_estado = "parcial"
+                parsed["resumo"] = "Auditoria sem nota válida de 0 a 10. Solicite um ajuste."
+            elif aprovacoes.get("entrega", True):
+                novo_estado = "aguardando_aprovacao"
+
     # Loop automático do Auditor (até max_devolucoes, padrão 2)
     auto_devolvido_para = ""
-    if papel == "auditor" and parsed["nota"] is not None and casa:
+    if papel == "auditor" and novo_estado in ("feito", "aguardando_aprovacao") and parsed["nota"] is not None and casa:
         regras = casa.get("auditor_regras") or {}
         nota_min = float(regras.get("nota_minima", 8.0))
         max_dev = max(0, min(3, int(regras.get("max_devolucoes", 2))))
@@ -1172,6 +1255,7 @@ def processar_tarefa(tarefa: dict[str, Any]) -> dict[str, Any]:
         if parsed["nota"] < nota_min:
             if tent < max_dev:
                 alvo_dev = parsed["devolver_para"] if parsed["devolver_para"] in ("editor", "narrador", "roteirista", "designer", "pauteiro") else "editor"
+                motivo = parsed["resumo"]
                 auto_devolvido_para = alvo_dev
                 novo_estado = "feito"
                 parsed["proximo"] = "nenhum"
@@ -1183,10 +1267,11 @@ def processar_tarefa(tarefa: dict[str, Any]) -> dict[str, Any]:
                 enfileirar_tarefa(
                     casa=casa_slug,
                     papel=alvo_dev,
-                    instrucao=f"[Auto-revisão do Auditor {tent + 1}/{max_dev}] Corrigir qualidade (nota {parsed['nota']:.1f} < {nota_min:.1f}).",
+                    instrucao=f"[Auto-revisão do Auditor {tent + 1}/{max_dev}] Corrigir qualidade (nota {parsed['nota']:.1f} < {nota_min:.1f}). {motivo}",
                     pai=tid,
                     video_pasta=tarefa.get("video_pasta"),
                     tentativa_auditoria=tent + 1,
+                    retomar_auditoria=alvo_dev == "designer",
                 )
             else:
                 novo_estado = "aguardando_aprovacao"
@@ -1211,9 +1296,13 @@ def processar_tarefa(tarefa: dict[str, Any]) -> dict[str, Any]:
     )
     rel_path.write_text(rel_md, encoding="utf-8")
 
+    concluida = False
+
     def _finish(data: dict[str, Any]) -> dict[str, Any]:
+        nonlocal concluida
         for t in data.get("tarefas", []):
-            if t.get("id") == tid:
+            if t.get("id") == tid and t["estado"] != "cancelada":
+                concluida = True
                 t["estado"] = novo_estado
                 t["fim"] = now_iso()
                 t["custo_usd"] = round(custo, 4)
@@ -1229,6 +1318,8 @@ def processar_tarefa(tarefa: dict[str, Any]) -> dict[str, Any]:
         return data
 
     update_json(FILA_PATH, {"tarefas": []}, _finish)
+    if not concluida:
+        return {"id": tid, "estado": "cancelada", "resumo": "Cancelada durante a execução."}
     atualizar_casa_apos_tarefa(casa_slug, papel, novo_estado)
 
     if auto_devolvido_para:
@@ -1254,7 +1345,7 @@ def _despachar_consultorio_se_livre() -> None:
     ativas_por_casa = {
         t.get("casa")
         for t in fila.get("tarefas", [])
-        if t.get("estado") in ("fila", "fazendo", "aguardando_aprovacao", "esperando_energia")
+        if t.get("estado") in ("fila", "fazendo", "aguardando_aprovacao", "esperando_energia", "parcial")
     }
     casas_livres = {
         c["slug"]
@@ -1366,6 +1457,9 @@ class OperarioManager:
         def _pick(data: dict[str, Any]) -> dict[str, Any]:
             tarefas = data.get("tarefas", [])
             ocupadas_papel = {(t.get("casa"), t.get("papel")) for t in tarefas if t.get("estado") == "fazendo"}
+            ocupadas_papel.update((t.get("casa"), "pauteiro") for t in tarefas
+                                  if t["papel"] == "pauteiro" and t.get("estado") in ("aguardando_aprovacao", "parcial"))
+            ultimas = {(t.get("casa"), t.get("video_pasta"), t["papel"]): t for t in tarefas}
             bloqueando_editor = {
                 (t.get("casa"), t.get("video_pasta"))
                 for t in tarefas
@@ -1383,6 +1477,12 @@ class OperarioManager:
                 if casa in pausadas or (casa, papel) in ocupadas_papel:
                     continue
                 if papel == "editor" and (casa, t.get("video_pasta")) in bloqueando_editor:
+                    continue
+                if papel == "auditor" and any(
+                    anterior.get("estado", "feito") != "feito" or anterior.get("ajuste_solicitado") or anterior.get("aguarda_arte")
+                    for etapa in ("designer", "editor", "narrador", "roteirista")
+                    for anterior in [ultimas.get((casa, t.get("video_pasta"), etapa), {})]
+                ):
                     continue
 
                 papel_info = catalogo.get("funcionarios", {}).get(papel, {})

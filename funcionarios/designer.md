@@ -8,4 +8,5 @@ Texto da capa (aprovação) e arte da capa.
 
 ## Entrega
 Salve onde a tarefa manda e termine com o bloco RELATORIO VILA (ver _regras_comuns.md).
-`proximo: auditor`
+Salve a proposta em `03-Postar/capa_proposta.txt`. Ao receber aprovação, gere as capas e finalize com status feito. O sistema coordena a auditoria com a edição.
+`proximo: nenhum`

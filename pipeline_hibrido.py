@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import time
+from uuid import uuid4
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,8 @@ KIT_FERRAMENTAS = BASE_DIR / "skills" / "Video-Cinematografico" / "ferramentas"
 
 def resolve_cli_prefix(name: str) -> list[str] | None:
     """Resolve executáveis .cmd/.bat/.ps1/.exe no Windows e binários POSIX."""
+    if name == "yt-dlp" and (Path(sys.executable).parent / ("yt-dlp.exe" if sys.platform == "win32" else "yt-dlp")).is_file():
+        return [sys.executable, "-m", "yt_dlp"]
     found = shutil.which(name)
     if not found:
         return None
@@ -37,7 +40,7 @@ def testar_conexao_cli(motor: str) -> dict[str, Any]:
     if not prefix:
         return {"ok": False, "motor": motor, "instalado": False, "versao": "", "tempo_ms": 0, "detalhe": "CLI não encontrado no PATH"}
 
-    flag = "-version" if motor == "ffmpeg" else "--version"
+    flag = "-version" if motor in ("ffmpeg", "ffprobe") else "--version"
     try:
         proc = subprocess.run(
             prefix + [flag],
@@ -94,32 +97,39 @@ def _fmt_srt_time(ticks_100ns: int) -> str:
 async def _edge_tts_gerar(texto: str, voz: str, out_mp3: Path, out_srt: Path | None = None) -> None:
     import edge_tts  # type: ignore
 
-    comm = edge_tts.Communicate(texto, voice=voz)
+    comm = edge_tts.Communicate(texto, voice=voz, boundary="WordBoundary")
     sub_entries: list[tuple[int, int, str]] = []
     out_mp3.parent.mkdir(parents=True, exist_ok=True)
-    with out_mp3.open("wb") as fh:
-        async for chunk in comm.stream():
-            if chunk["type"] == "audio":
-                fh.write(chunk["data"])
-            elif chunk["type"] == "WordBoundary" and out_srt is not None:
-                sub_entries.append((int(chunk["offset"]), int(chunk["duration"]), str(chunk["text"])))
-
-    if out_srt is not None:
-        # Agrupa palavras em blocos de ~7 palavras para legenda limpa
-        blocks: list[str] = []
-        idx = 1
-        for i in range(0, len(sub_entries), 7):
-            grp = sub_entries[i : i + 7]
-            if not grp:
-                continue
-            ini = grp[0][0]
-            fim = grp[-1][0] + grp[-1][1]
-            frase = " ".join(w[2] for w in grp)
-            blocks.append(f"{idx}\n{_fmt_srt_time(ini)} --> {_fmt_srt_time(fim)}\n{frase}\n")
-            idx += 1
-        if not blocks:
-            blocks.append(f"1\n00:00:00,000 --> 00:00:05,000\n{texto[:140]}\n")
-        out_srt.write_text("\n".join(blocks), encoding="utf-8")
+    tmp = out_mp3.with_suffix(f".{uuid4().hex}.tmp")
+    tmp_srt = tmp.with_suffix(".srt.tmp")
+    try:
+        grupo = 7
+        with tmp.open("wb") as fh:
+            async for chunk in comm.stream():
+                if chunk["type"] == "audio":
+                    fh.write(chunk["data"])
+                elif chunk["type"] in ("WordBoundary", "SentenceBoundary") and out_srt is not None:
+                    if chunk["type"] == "SentenceBoundary":
+                        grupo = 1
+                    sub_entries.append((int(chunk["offset"]), int(chunk["duration"]), str(chunk["text"])))
+        if not tmp.stat().st_size:
+            raise ValueError("Edge TTS não retornou áudio.")
+        if out_srt is not None:
+            if not sub_entries:
+                raise ValueError("Edge TTS não retornou marcações de tempo para a legenda.")
+            blocks = []
+            for i in range(0, len(sub_entries), grupo):
+                grp = sub_entries[i : i + grupo]
+                ini = grp[0][0]
+                fim = grp[-1][0] + grp[-1][1]
+                frase = " ".join(w[2] for w in grp)
+                blocks.append(f"{len(blocks)+1}\n{_fmt_srt_time(ini)} --> {_fmt_srt_time(fim)}\n{frase}\n")
+            tmp_srt.write_text("\n".join(blocks), encoding="utf-8")
+            tmp_srt.replace(out_srt)
+        tmp.replace(out_mp3)
+    finally:
+        tmp.unlink(missing_ok=True)
+        tmp_srt.unlink(missing_ok=True)
 
 
 def gerar_amostra_voz(

@@ -5,7 +5,7 @@ Confere tudo, dá nota e monta o pacote; recebe os recados da pessoa.
 1. Confira o vídeo final (quadros espaçados + áudio medido), a capa, o título, o SEO e os créditos contra as regras da casa.
 2. Dê nota de 0 a 10 com 3 pontos fortes e o que corrigir. Abaixo de 8: devolva ao papel certo com a correção exata.
 3. SEO no idioma do canal: título, descrição até 5.000 caracteres, tags até 500, capítulos se fizer sentido.
-4. Pare para a pessoa aprovar a entrega.
+4. Salve em `03-Postar/PACOTE.md` o título, a descrição, as tags, os créditos e as instruções de postagem. Confira `03-Postar/final.mp4`, `03-Postar/creditos.csv`, pelo menos uma `03-Postar/capa_*.png` e `02-Audio/narracao.srt`. Pare para a pessoa aprovar a entrega.
 5. Recado: transforme o texto livre da pessoa em tarefas para os papéis certos.
 
 ## Entrega

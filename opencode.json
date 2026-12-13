@@ -22,6 +22,7 @@
       "vila.py": "deny",
       "operario.py": "deny",
       "energia.py": "deny",
+      "entrega.py": "deny",
       "storage.py": "deny",
       "pesquisador.py": "deny",
       "pipeline_hibrido.py": "deny",

@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import energia
+import entrega
 import lixeira
 import operario
 import pesquisador
@@ -217,17 +218,19 @@ def _listar_correio() -> list[dict[str, Any]]:
         if not casa_dir.is_dir():
             continue
         for vid_dir in sorted(casa_dir.iterdir()):
-            if not vid_dir.is_dir():
+            if not vid_dir.is_dir() or vid_dir.name.startswith(".") or not is_within(vid_dir, [CORREIO_DIR]):
                 continue
             pkg_md = vid_dir / "PACOTE.md"
-            arquivos = [f.name for f in sorted(vid_dir.iterdir()) if f.is_file()]
+            arquivos = [f.name for f in sorted(vid_dir.iterdir()) if f.is_file() and not f.name.startswith(".")]
             pacotes.append(
                 {
                     "casa": casa_dir.name,
                     "video": vid_dir.name,
                     "caminho": str(vid_dir.relative_to(BASE_DIR)).replace("\\", "/"),
                     "arquivos": arquivos,
-                    "pacote_md": pkg_md.read_text(encoding="utf-8") if pkg_md.exists() else "",
+                    "pacote_md": pkg_md.read_text(encoding="utf-8", errors="replace") if pkg_md.is_file() and not pkg_md.is_symlink() else "",
+                    "simulado": vid_dir.name.startswith("sim-"),
+                    "pronto": entrega.pronto(vid_dir),
                     "postado": (vid_dir / ".postado").exists(),
                 }
             )
@@ -331,7 +334,7 @@ def montar_estado() -> dict[str, Any]:
             "voz_thumb": sum(1 for t in ativos_e_pend if t["papel"] in ("narrador", "designer")),
             "edicao": sum(1 for t in ativos_e_pend if t["papel"] == "editor"),
             "auditoria": sum(1 for t in ativos_e_pend if t["papel"] == "auditor"),
-            "prontos": sum(1 for p in pacotes_correio if p["casa"] == slug and not p["postado"]) + int(casa.get("entregas", 0)),
+            "prontos": sum(1 for p in pacotes_correio if p["casa"] == slug and p["pronto"] and not p["postado"]),
         }
         pendentes_papel: dict[str, int] = {}
         estado_papel: dict[str, str] = {}
@@ -510,10 +513,16 @@ def _aprovar_tarefa(body: dict[str, Any]) -> dict[str, Any]:
             if t.get("id") == tid:
                 if t.get("estado") not in ("aguardando_aprovacao", "parcial"):
                     raise ConflitoVila(f"Tarefa {tid} já foi processada (estado atual: {t.get('estado')}).")
+                if t.get("papel") == "pauteiro" and (decisao == "aprovar" or t["estado"] != "parcial"):
+                    raise ConflitoVila("Escolha os temas no Pauteiro ou peça uma nova pesquisa.")
+                if decisao == "aprovar" and t.get("papel") == "auditor" and t["estado"] == "parcial":
+                    raise ConflitoVila("Solicite um ajuste para concluir a auditoria antes da entrega.")
                 alvo.update(t)
                 t["estado"] = "feito"
                 t["fim"] = now_iso()
                 if decisao == "aprovar":
+                    if t.get("papel") == "designer" and not t.get("finalizar_capa"):
+                        t["aguarda_arte"] = True
                     if comentario:
                         t["comentario_dono"] = comentario
                 else:
@@ -542,6 +551,13 @@ def _aprovar_tarefa(body: dict[str, Any]) -> dict[str, Any]:
 
     if decisao == "aprovar":
         append_mensagem(f"Aprovado ({tid} · {papel}).", tipo="aprovado", casa=casa, papel=papel)
+        if papel == "designer" and casa and not alvo.get("finalizar_capa"):
+            nova = operario.enfileirar_tarefa(
+                casa, papel, f"Texto aprovado. Finalize as capas agora, sem repetir a proposta. {comentario or alvo.get('resumo', '')}",
+                pai=tid, video_pasta=vp, tentativa_auditoria=tent, finalizar_capa=True,
+                retomar_auditoria=alvo.get("retomar_auditoria", False),
+            )
+            return {"ok": True, "decisao": "aprovar", "proxima_tarefa": nova["id"]}
         if papel == "roteirista" and casa:
             t1 = operario.enfileirar_tarefa(casa, "narrador", f"Narrar roteiro aprovado ({tid}).", pai=tid, video_pasta=vp, tentativa_auditoria=tent)
             t2 = operario.enfileirar_tarefa(casa, "designer", f"Criar thumbnail do roteiro ({tid}).", pai=tid, video_pasta=vp, tentativa_auditoria=tent)
@@ -564,6 +580,7 @@ def _aprovar_tarefa(body: dict[str, Any]) -> dict[str, Any]:
         casa=casa,
         papel=papel,
         instrucao=f"Refazer {papel} ({tid}) com ajuste: {comentario or 'melhorar qualidade e gancho.'}",
+        retomar_auditoria=alvo.get("retomar_auditoria", False),
         pai=tid,
         video_pasta=vp,
         tentativa_auditoria=tent,
@@ -574,8 +591,10 @@ def _aprovar_tarefa(body: dict[str, Any]) -> dict[str, Any]:
 
 def _aprovar_temas_pauteiro(body: dict[str, Any]) -> dict[str, Any]:
     slug = safe_slug(body.get("casa") or "")
-    selecionados = list(body.get("selecionados") or [])
+    selecionados = body.get("selecionados") or []
     reprocurar = bool(body.get("reprocurar", False))
+    if not reprocurar and (not isinstance(selecionados, list) or not selecionados or not all(isinstance(i, str) for i in selecionados)):
+        raise ValueError("Marque ao menos uma pauta para aprovar.")
 
     casa_temas: list[dict[str, Any]] = []
 
@@ -583,14 +602,17 @@ def _aprovar_temas_pauteiro(body: dict[str, Any]) -> dict[str, Any]:
         for c in data.get("casas", []):
             if c.get("slug") == slug:
                 casa_temas.extend(c.get("temas_pendentes") or [])
-                if reprocurar or selecionados:
-                    c["temas_pendentes"] = []
-        return data
+                if not casa_temas or (not reprocurar and not set(selecionados).issubset({tm["id"] for tm in casa_temas})):
+                    raise ConflitoVila("Pautas já processadas ou desatualizadas. Atualize o painel.")
+                c["temas_pendentes"] = []
+                return data
+        raise ValueError("Casa não encontrada.")
 
     update_json(VILA_PATH, {"casas": []}, _mut_vila)
 
     # Fecha tarefas aguardando_aprovacao do pauteiro nesta casa
     pauta_vp = ""
+    pauta = {}
 
     def _close_pauteiro(data: dict[str, Any]) -> dict[str, Any]:
         nonlocal pauta_vp
@@ -598,8 +620,10 @@ def _aprovar_temas_pauteiro(body: dict[str, Any]) -> dict[str, Any]:
             if t.get("casa") == slug and t.get("papel") == "pauteiro" and t.get("estado") in ("aguardando_aprovacao", "parcial"):
                 if t.get("video_pasta"):
                     pauta_vp = t["video_pasta"]
+                pauta.update(t)
                 t["estado"] = "feito"
                 t["fim"] = now_iso()
+                break
         return data
 
     update_json(FILA_PATH, {"tarefas": []}, _close_pauteiro)
@@ -610,8 +634,6 @@ def _aprovar_temas_pauteiro(body: dict[str, Any]) -> dict[str, Any]:
         return {"ok": True, "reprocurar": True, "tarefa": t["id"]}
 
     escolhidos = [tm for tm in casa_temas if tm.get("id") in selecionados]
-    if not escolhidos and casa_temas:
-        escolhidos = [casa_temas[0]]
     criadas = []
     for i, tm in enumerate(escolhidos):
         # O primeiro tema continua na pasta reservada pelo pauteiro; os demais ganham pastas novas.
@@ -621,6 +643,8 @@ def _aprovar_temas_pauteiro(body: dict[str, Any]) -> dict[str, Any]:
             papel="roteirista",
             instrucao=f"Escrever roteiro completo para o tema aprovado: '{tm['titulo']}' (Gancho: {tm.get('gancho','')}).",
             video_pasta=vp,
+            pai=pauta.get("id"),
+            tentativa_auditoria=pauta.get("tentativa_auditoria", 0),
         )
         criadas.append(t["id"])
     append_mensagem(f"{len(criadas)} tema(s) aprovado(s) no Pauteiro de {slug} → Roteirista.", tipo="aprovado", casa=slug, papel="pauteiro")
@@ -1069,12 +1093,30 @@ class VilaHandler(BaseHTTPRequestHandler):
                 texto = (body.get("texto") or "").strip()
                 if not texto:
                     return self._send_json({"erro": "Descreva a correção desejada."}, 400)
+                if not slug or destino not in ("editor", "designer", "narrador", "roteirista", "pauteiro"):
+                    raise ValueError("Indique uma casa e uma etapa de produção.")
+                origem = {}
+                tid = body.get("tarefa")
+                if tid:
+                    def _devolver(data):
+                        for tarefa in data.get("tarefas", []):
+                            if (tarefa["id"] == tid and tarefa.get("casa") == slug and tarefa["papel"] == "auditor"
+                                    and tarefa["estado"] in ("aguardando_aprovacao", "parcial")):
+                                origem.update(tarefa)
+                                tarefa.update(estado="feito", fim=now_iso(), ajuste_solicitado=texto, proximo="nenhum")
+                                return data
+                        raise ConflitoVila("Auditoria encerrada ou pertencente a outro canal.")
+                    update_json(FILA_PATH, {"tarefas": []}, _devolver)
                 if body.get("salvar_regra", True) and slug:
                     lic = MEMORIA_DIR / slug / "LICOES.txt"
                     lic.parent.mkdir(parents=True, exist_ok=True)
                     with lic.open("a", encoding="utf-8") as fh:
                         fh.write(f"- [{today_str()} · Auditor -> {destino}] {texto}\n")
-                t = operario.enfileirar_tarefa(slug, destino, f"[Correção direta do Auditor] {texto}")
+                t = operario.enfileirar_tarefa(
+                    slug, destino, f"[Correção direta do Auditor] {texto}", pai=tid,
+                    video_pasta=origem.get("video_pasta"), tentativa_auditoria=origem.get("tentativa_auditoria", 0),
+                    retomar_auditoria=bool(origem) and destino == "designer",
+                )
                 append_mensagem(f"Auditor encaminhou correção direta para {destino} em {slug}.", tipo="ajuste", casa=slug, papel=destino)
                 return self._send_json({"ok": True, "tarefa": t})
 
@@ -1170,15 +1212,12 @@ class VilaHandler(BaseHTTPRequestHandler):
                     MANAGER.desligar()
                 elif acao == "rodar_uma":
                     def _run_ciclo() -> dict[str, Any]:
-                        if not MANAGER.ativo:
-                            if not operario._acquire_queue_lock():
-                                raise ConflitoVila("Outro operário já está no comando da fila.")
-                            try:
-                                res = MANAGER.rodar_ciclo()
-                            finally:
-                                operario._release_queue_lock()
-                        else:
+                        if MANAGER.ativo or not operario._acquire_queue_lock():
+                            raise ConflitoVila("O operário já está no comando da fila.")
+                        try:
                             res = MANAGER.rodar_ciclo()
+                        finally:
+                            operario._release_queue_lock()
                         return {"ok": True, "ligado": MANAGER.ativo, "resultados": res}
 
                     if body.get("sync"):
@@ -1237,9 +1276,14 @@ class VilaHandler(BaseHTTPRequestHandler):
             if path == "/api/correio/postei":
                 caminho = (body.get("caminho") or "").strip()
                 alvo = (BASE_DIR / caminho).resolve()
-                if not is_within(alvo, [CORREIO_DIR]) or not alvo.exists():
-                    return self._send_json({"erro": "Pacote inválido"}, 400)
-                (alvo / ".postado").write_text(now_iso(), encoding="utf-8")
+                if alvo.parent.parent != CORREIO_DIR.resolve() or not entrega.pronto(alvo):
+                    return self._send_json({"erro": "Pacote incompleto ou sem validação."}, 400)
+                try:
+                    with (alvo / ".postado").open("x", encoding="utf-8") as registro:
+                        registro.write(now_iso())
+                except FileExistsError:
+                    return self._send_json({"erro": "Vídeo já marcado como postado."}, 409)
+                _invalidate_state_cache()
                 casa_slug = alvo.parent.name
                 hist = MEMORIA_DIR / casa_slug / "HISTORICO.txt"
                 if hist.parent.exists():
@@ -1249,20 +1293,29 @@ class VilaHandler(BaseHTTPRequestHandler):
                 return self._send_json({"ok": True})
 
             if path == "/api/correio/limpar":
-                casa_slug = safe_slug(body.get("casa") or "")
-                video = re.sub(r"[^a-zA-Z0-9_-]", "", body.get("video") or "")
-                simular = bool(body.get("simular", True))
-                canal_dir = CANAIS_DIR / casa_slug
-                alvos: list[Path] = []
-                if canal_dir.exists():
-                    for p in canal_dir.rglob("04-Material"):
-                        if p.is_dir() and (not video or p.parent.name == video):
-                            alvos.extend([f for f in p.iterdir()])
+                casa_slug = str(body.get("casa") or "")
+                video = str(body.get("video") or "")
+                codigo = entrega.ID_VIDEO.fullmatch(video)
+                if not codigo or casa_slug != safe_slug(casa_slug):
+                    raise ValueError("Informe a casa e o identificador completo do vídeo com mês.")
+                pacote = CORREIO_DIR / casa_slug / video
+                if not (pacote / ".postado").is_file() or pacote.resolve() != pacote:
+                    raise ValueError("A limpeza exige confirmação de postagem do pacote.")
+                pasta = CANAIS_DIR / casa_slug / codigo[1] / codigo[2] / "04-Material"
+                if pasta.resolve() != pasta:
+                    raise ValueError("A pasta de material não pode redirecionar a limpeza.")
+                alvos = list(pasta.iterdir()) if pasta.is_dir() else []
+                if any(a.resolve() != a for a in alvos):
+                    raise ValueError("Revise os links existentes no material antes de limpar.")
+                simular = body.get("simular") is not False
                 if simular:
                     return self._send_json(
                         {"ok": True, "simular": True, "arquivos": [str(a.relative_to(BASE_DIR)).replace("\\", "/") for a in alvos]}
                     )
                 movidos = [lixeira.enviar_para_lixeira(a) for a in alvos]
+                falhas = sum(not item.get("ok") for item in movidos)
+                if falhas:
+                    return self._send_json({"erro": f"{falhas} item(ns) não foram para a Lixeira.", "movidos": movidos}, 500)
                 append_mensagem(f"Limpeza segura em {casa_slug}: {len(movidos)} item(ns) para a Lixeira.", tipo="sistema", casa=casa_slug)
                 return self._send_json({"ok": True, "simular": False, "movidos": movidos})
 

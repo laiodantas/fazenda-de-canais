@@ -17,6 +17,12 @@ import energia
 import operario
 import storage
 import vila
+import pesquisador
+import pipeline_hibrido
+import asyncio
+import subprocess
+import shutil
+import sys
 
 
 def _patch_dirs(tmp_base: Path):
@@ -78,7 +84,12 @@ def _patch_dirs(tmp_base: Path):
     ]
 
 
-class TestSandboxESeguranca(unittest.TestCase):
+class AmbienteIsolado(unittest.TestCase):
+    def aplicar(self, mock):
+        resultado = mock.start()
+        self.addCleanup(mock.stop)
+        return resultado
+
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.base = Path(self.tmp.name)
@@ -91,6 +102,7 @@ class TestSandboxESeguranca(unittest.TestCase):
             p.stop()
         self.tmp.cleanup()
 
+class TestSandboxESeguranca(AmbienteIsolado):
     def test_policy_nunca_expoe_raiz_nem_env(self) -> None:
         casa = {"slug": "canal-a", "pasta": "canais/canal-a"}
         pol_rot = operario._policy_for_role("roteirista", casa)
@@ -188,7 +200,9 @@ class TestPipelineCompletoSimulacao(unittest.TestCase):
 
         pacotes = vila._listar_correio()
         videos_entregues = sorted(p["video"] for p in pacotes if p["casa"] == slug)
-        self.assertEqual(videos_entregues, ["001", "002"])
+        mes = time.strftime("%Y-%m")
+        self.assertEqual(videos_entregues, [f"sim-{mes}-001", f"sim-{mes}-002"])
+        self.assertTrue(all(p["simulado"] and not p["pronto"] for p in pacotes))
 
         # 4. Testar auto-devolução do Auditor (nota baixa -> devolve para Editor com tentativa_auditoria=1)
         t_aud = operario.enfileirar_tarefa(slug, "auditor", "[FORCAR_NOTA_BAIXA] Checar corte.", video_pasta=f"canais/{slug}/{time.strftime('%Y-%m')}/001")
@@ -209,6 +223,164 @@ class TestPipelineCompletoSimulacao(unittest.TestCase):
         fila_final = storage.read_json(vila.FILA_PATH, {"tarefas": []})["tarefas"]
         filhos_parc = [t for t in fila_final if t.get("pai") == t_parc["id"]]
         self.assertEqual(filhos_parc, [])
+
+
+class TestEsteira(AmbienteIsolado):
+    def setUp(self):
+        super().setUp()
+        self.slug = vila._criar_casa({"nome": "Teste", "iniciar_pauta": False})["slug"]
+        self.manager = operario.OperarioManager()
+        self.aplicar(patch.object(operario.time, "sleep", return_value=None))
+
+    def test_selecao_invalida_nao_aprova_nem_perde_temas(self):
+        t = operario.enfileirar_tarefa(self.slug, "pauteiro", "Pesquisar")
+        operario.processar_tarefa(t)
+        for ids in ([], ["antigo"]):
+            with self.assertRaises((ValueError, vila.ConflitoVila)):
+                vila._aprovar_temas_pauteiro({"casa": self.slug, "selecionados": ids})
+        self.assertEqual(len(operario._buscar_casa(self.slug)["temas_pendentes"]), 5)
+        with self.assertRaises(vila.ConflitoVila):
+            vila._aprovar_tarefa({"tarefa": t["id"]})
+
+    def test_cancelar_durante_simulacao_nao_cria_filhos(self):
+        t = operario.enfileirar_tarefa(self.slug, "narrador", "Narrar")
+        def cancelar(tarefa, casa):
+            operario.cancelar_tarefa(tarefa["id"])
+            return 0, "=== RELATORIO VILA ===\nstatus: feito\nproximo: editor\n=== FIM ===", 0
+        with patch.object(operario, "executar_simulacao", side_effect=cancelar):
+            self.manager.rodar_ciclo()
+        self.assertEqual([x["estado"] for x in storage.read_json(operario.FILA_PATH)["tarefas"]], ["cancelada"])
+
+    def test_trava_nao_permite_dois_ciclos_no_mesmo_processo(self):
+        self.assertTrue(operario._acquire_queue_lock())
+        try:
+            self.assertFalse(operario._acquire_queue_lock())
+        finally:
+            operario._release_queue_lock()
+
+    def test_pauta_em_lote_espera_a_selecao_anterior(self):
+        for i in range(2):
+            operario.enfileirar_tarefa(self.slug, "pauteiro", f"Pesquisar {i}")
+        self.manager.rodar_ciclo()
+        self.assertEqual(self.manager.rodar_ciclo(), [])
+        tema = operario._buscar_casa(self.slug)["temas_pendentes"][0]
+        vila._aprovar_temas_pauteiro({"casa": self.slug, "selecionados": [tema["id"]]})
+        self.assertEqual(len(self.manager.rodar_ciclo()), 2)
+
+    def test_pauta_real_chega_ao_painel_e_ao_roteiro(self):
+        cfg = storage.read_json(operario.CONFIG_PATH)
+        cfg["motores"]["modo_execucao"] = "real"
+        storage.write_json(operario.CONFIG_PATH, cfg)
+        t = operario.enfileirar_tarefa(self.slug, "pauteiro", "Pesquisar")
+        out = '=== RELATORIO VILA ===\nstatus: feito\ntemas: [{"titulo":"Lua","gancho":"Marés"}]\nproximo: roteirista\n=== FIM ==='
+        with patch.object(operario, "executar_opencode", return_value=(0, out, 0)):
+            self.assertEqual(operario.processar_tarefa(t)["estado"], "aguardando_aprovacao")
+        tema = operario._buscar_casa(self.slug)["temas_pendentes"][0]
+        vila._aprovar_temas_pauteiro({"casa": self.slug, "selecionados": [tema["id"]]})
+        rot = storage.read_json(operario.FILA_PATH)["tarefas"][-1]
+        self.assertIn("Lua", rot["instrucao"])
+        self.assertEqual(rot["video_pasta"], t["video_pasta"])
+
+    def test_erro_cli_prevalece_sobre_relatorio(self):
+        t = operario.enfileirar_tarefa(self.slug, "auditor", "Conferir")
+        out = "=== RELATORIO VILA ===\nstatus: feito\nnota: 5\nproximo: carteiro\n=== FIM ==="
+        with patch.object(operario, "executar_simulacao", return_value=(1, out, 0)):
+            self.assertEqual(operario.processar_tarefa(t)["estado"], "falhou")
+        self.assertEqual(len(storage.read_json(operario.FILA_PATH)["tarefas"]), 1)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "Requer FFmpeg e FFprobe")
+    def test_carteiro_real_exige_artefatos_e_video_com_audio(self):
+        from PIL import Image
+        cfg = storage.read_json(operario.CONFIG_PATH)
+        cfg["motores"]["modo_execucao"] = "real"
+        storage.write_json(operario.CONFIG_PATH, cfg)
+        aud = operario.enfileirar_tarefa(self.slug, "auditor", "Conferir")
+        vp = self.base / aud["video_pasta"]
+        postar = vp / "03-Postar"
+        (postar / "PACOTE.md").write_text("# Teste de entrega")
+        (postar / "creditos.csv").write_text("fonte,licenca\nlocal,propria")
+        (vp / "02-Audio/narracao.srt").write_text("1\n00:00:00,000 --> 00:00:00,900\nTeste\n")
+        Image.new("RGB", (160, 90), "blue").save(postar / "capa_A.png")
+        out = "=== RELATORIO VILA ===\nstatus: feito\nnota: 9.5\nproximo: carteiro\n=== FIM ==="
+        with patch.object(operario, "executar_opencode", return_value=(0, out, 0)):
+            self.assertEqual(operario.processar_tarefa(aud)["estado"], "aguardando_aprovacao")
+            vila._aprovar_tarefa({"tarefa": aud["id"]})
+            tarefa = storage.read_json(operario.FILA_PATH)["tarefas"][-1]
+            self.assertEqual(tarefa["papel"], "carteiro")
+            self.assertEqual(operario.processar_tarefa(tarefa)["estado"], "falhou")
+            cmd = ["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=blue:s=160x90:d=1"]
+            final = str(postar / "final.mp4")
+            subprocess.run(cmd + [final], check=True)
+            self.assertEqual(operario.processar_tarefa(tarefa)["estado"], "falhou")
+            self.assertEqual(vila._listar_correio(), [])
+            # Exercita o renderizador do kit com mídia sintética e sem depender de serviços.
+            kit = Path(__file__).resolve().parents[1] / "skills/Video-Cinematografico"
+            projeto = vp / "04-Material/projeto teste"
+            projeto.mkdir()
+            Path(final).rename(projeto / "cena.mp4")
+            subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+                            str(projeto / "voz.mp3")], check=True)
+            storage.write_json(projeto / "projeto.json", {"slug": "teste", "etapas": {}})
+            storage.write_json(projeto / "04-montagem/decupagem.json", {
+                "formato": {"largura": 160, "altura": 90, "fps": 25},
+                "tomadas": [{"id": 1, "inicio": 0, "fim": 1, "fonte": "cena.mp4", "movimento": "nenhum"}],
+                "audio": {"narracao": "voz.mp3"},
+            })
+            subprocess.run([sys.executable, "ferramentas/montar.py", "--projeto", str(projeto), "--saida", final],
+                           cwd=kit, check=True, timeout=60, stdout=subprocess.DEVNULL)
+            subprocess.run(["ffmpeg", "-v", "error", "-xerror", "-i", final, "-f", "null", "-"], check=True)
+            self.assertEqual(operario.processar_tarefa(tarefa)["estado"], "feito")
+        pkg, = vila._listar_correio()
+        self.assertTrue(pkg["pronto"])
+        self.assertIn("final.mp4", pkg["arquivos"])
+        self.assertEqual(pkg["video"], f"{vp.parent.name}-{vp.name}")
+        vila._invalidate_state_cache()
+        self.assertEqual(vila.montar_estado()["casas"][0]["esteira"]["prontos"], 1)
+        (self.base / pkg["caminho"] / "final.mp4").write_bytes(b"")
+        self.assertFalse(vila._listar_correio()[0]["pronto"])
+        vila._invalidate_state_cache()
+
+    def test_auditor_espera_capa_do_mesmo_video(self):
+        rot = operario.enfileirar_tarefa(self.slug, "roteirista", "Tema")
+        self.manager.rodar_ciclo()
+        ids = vila._aprovar_tarefa({"tarefa": rot["id"]})
+        self.manager.rodar_ciclo()
+        self.manager.rodar_ciclo()
+        self.assertEqual(self.manager.rodar_ciclo(), [])
+        vila._aprovar_tarefa({"tarefa": ids["paralela"]})
+        for _ in range(3):
+            self.manager.rodar_ciclo()
+        auds = [t for t in storage.read_json(operario.FILA_PATH)["tarefas"] if t["papel"] == "auditor"]
+        self.assertEqual([t["estado"] for t in auds], ["aguardando_aprovacao"])
+
+    def test_coleta_vazia_preserva_levantamento(self):
+        self.aplicar(patch.multiple(pesquisador, BASE_DIR=self.base, DADOS_DIR=self.base / "dados", CANAIS_DIR=self.base / "canais"))
+        self.aplicar(patch.object(pipeline_hibrido, "resolve_cli_prefix", return_value=["yt-dlp"]))
+        proc = self.aplicar(patch.object(subprocess, "run"))
+        proc.return_value = subprocess.CompletedProcess([], 0, '{"title":"x","view_count":30}\n{"title":"y","view_count":null}', "")
+        url = "https://www.youtube.com/@NASA?si=abc"
+        res = pesquisador.coletar_outliers_canais([url], self.slug)
+        self.assertEqual(proc.call_args.args[0][-1], "https://www.youtube.com/@NASA/videos")
+        self.assertEqual(res["total_videos"], 1)
+        proc.return_value = subprocess.CompletedProcess([], 1, "", "offline")
+        self.assertFalse(pesquisador.coletar_outliers_canais([url], self.slug)["ok"])
+        self.assertEqual(storage.read_json(self.base / "dados/analise/teste/outliers_referencias.json")["total_videos"], 1)
+
+    def test_legenda_usa_marcas_reais_e_preserva_audio_ao_falhar(self):
+        mp3, srt = self.base / "voz.mp3", self.base / "voz.srt"
+        async def chunks():
+            yield {"type": "audio", "data": b"voz"}
+            yield {"type": "SentenceBoundary", "offset": 10000000, "duration": 62000000, "text": "Fim."}
+        async def falha():
+            yield {"type": "audio", "data": b"cortado"}
+            raise RuntimeError("Rede")
+        with patch("edge_tts.Communicate") as comm:
+            comm.return_value.stream.side_effect = [chunks(), falha()]
+            asyncio.run(pipeline_hibrido._edge_tts_gerar("Fim.", "voz", mp3, srt))
+            self.assertIn("00:00:07,200", srt.read_text())
+            with self.assertRaises(RuntimeError):
+                asyncio.run(pipeline_hibrido._edge_tts_gerar("Fim.", "voz", mp3, srt))
+            self.assertEqual(mp3.read_bytes(), b"voz")
 
 
 class TestHttpApiSegurancaEJobs(unittest.TestCase):
@@ -249,6 +421,37 @@ class TestHttpApiSegurancaEJobs(unittest.TestCase):
                 return err.code, err.read()
             finally:
                 err.close()
+
+    def test_limpeza_exige_pacote_postado_e_mes_exato(self):
+        auth = {"X-Vila-CSRF": vila.CSRF_TOKEN, "Origin": self.url}
+        for mes in ("2026-11", "2026-12"):
+            pasta = self.base / "canais/teste" / mes / "001/04-Material"
+            pasta.mkdir(parents=True)
+            (pasta / "clip.mp4").touch()
+        url = "/api/correio/limpar"
+        body = {"casa": "teste", "video": "2026-12-001", "simular": True}
+        self.assertEqual(self._req("POST", url, body, auth)[0], 400)
+        pkg = self.base / "correio/teste/2026-12-001"
+        pkg.mkdir(parents=True)
+        (pkg / ".postado").touch()
+        status, raw = self._req("POST", url, body, auth)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(raw)["arquivos"], ["canais/teste/2026-12/001/04-Material/clip.mp4"])
+        for invalido in ("", "001"):
+            self.assertEqual(self._req("POST", url, {**body, "video": invalido}, auth)[0], 400)
+
+    def test_correcao_direta_preserva_video_em_lote(self):
+        slug = vila._criar_casa({"nome": "Canal", "iniciar_pauta": False})["slug"]
+        aud = operario.enfileirar_tarefa(slug, "auditor", "Conferir primeiro")
+        operario.processar_tarefa(aud)
+        operario.enfileirar_tarefa(slug, "roteirista", "Segundo")
+        body = {"casa": slug, "tarefa": aud["id"], "papel_destino": "editor", "texto": "Revisar"}
+        auth = {"X-Vila-CSRF": vila.CSRF_TOKEN, "Origin": self.url}
+        status, raw = self._req("POST", "/api/auditor/correcao", body, auth)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(raw)["tarefa"]["video_pasta"], aud["video_pasta"])
+        with self.assertRaises(vila.ConflitoVila):
+            vila._aprovar_tarefa({"tarefa": aud["id"]})
 
     def test_csrf_origem_validacao_jobs_consultorio_range_e_demolidor(self) -> None:
         # 1. HTML injeta meta CSRF

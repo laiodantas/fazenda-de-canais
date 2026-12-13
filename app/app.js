@@ -770,7 +770,7 @@ function renderCivicRow() {
   const mInfo = motores[padrao] || { label: padrao, pct_semana: 0 };
   const pctSemana = Number(mInfo.pct_semana || 0);
   const livre = Math.max(0, 100 - pctSemana);
-  const pacotesProntos = (estado.correio || []).filter((p) => !p.postado).length;
+  const pacotesProntos = (estado.correio || []).filter((p) => p.pronto && !p.postado).length;
   const totalRegs = estado.servidor?.total_registros || 0;
   const cons = estado.consultorio || { ocupados: 0, capacidade: 10 };
   const trabalhando = estado.kpis?.trabalhando || 0;
@@ -1738,7 +1738,7 @@ function openRoleDrawer(slug, papel) {
           <textarea id="paut-prompt" rows="3">${esc(casa.prompt_pauteiro || "")}</textarea>
         </div>
         <div class="form-row">
-          <label>Canais de referência (1 link por linha, mínimo 3) — ${(casa.referencias || []).length} cadastrado(s)</label>
+          <label>Canais de referência (1 por linha, até 10 por coleta) — ${(casa.referencias || []).length} cadastrado(s)</label>
           <textarea id="paut-refs" rows="4">${esc((casa.referencias || []).join("\n"))}</textarea>
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
@@ -1766,8 +1766,8 @@ function openRoleDrawer(slug, papel) {
     html += `
       ${
         pend
-          ? `<div class="card"><strong>Entrega aguardando Auditoria</strong><p>${esc(maskText(pend.resumo))}</p>
-             <button class="hud-pill green" onclick="aprovarUnica('${esc(pend.id)}','aprovar')">Liberar para Carteiro</button></div>`
+          ? `<div class="card"><strong>Auditoria · ${esc(maskText(pend.video_pasta || pend.id))}</strong><p>${esc(maskText(pend.resumo))}</p>
+             ${pend.estado === "parcial" ? "Peça uma correção abaixo." : `<button class="hud-pill green" onclick="aprovarUnica('${esc(pend.id)}','aprovar')">Liberar para Carteiro</button>`}</div>`
           : ""
       }
       <div class="card">
@@ -1783,7 +1783,7 @@ function openRoleDrawer(slug, papel) {
           </select>
         </div>
         <div class="form-row"><label>O que corrigir (salva regra permanente no servidor)</label><textarea id="aud-corr-txt" rows="3" placeholder="Ex.: Gancho fraco nos primeiros 15s, ou narração com pausa longa..."></textarea></div>
-        <button class="hud-pill red" onclick="enviarCorrecaoAuditor('${esc(slug)}')">Enviar correção ao responsável</button>
+        <button class="hud-pill red" onclick="enviarCorrecaoAuditor('${esc(slug)}','${esc(pend?.id || "")}')">Enviar correção ao responsável</button>
       </div>
       <div class="card">
         <strong>Parâmetros automáticos & Loop do Auditor</strong>
@@ -2021,15 +2021,19 @@ async function openCivicDrawer(key) {
               <strong>📦 ${esc(maskText(p.casa + " / " + p.video))}</strong>
               <div class="code-view" style="margin:6px 0;">${esc(maskText(p.pacote_md))}</div>
               <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                ${!p.postado ? `<button class="hud-pill green" onclick="marcarPostado('${esc(p.caminho)}')">✓ Postei</button>` : '<span style="color:#4ade80;">Postado</span>'}
-                <button class="hud-pill dark" onclick="prepararLimpeza('${esc(p.casa)}','${esc(p.video)}')">🗑️ Limpar 04-Material</button>
+                ${p.pronto
+                  ? `<a class="hud-pill blue" href="/arquivo?c=${encodeURIComponent(p.caminho + '/final.mp4')}" target="_blank" rel="noopener">Ver vídeo</a>` +
+                    (p.postado
+                      ? `<span style="color:#4ade80;">Postado</span><button class="hud-pill dark" onclick="prepararLimpeza('${esc(p.casa)}','${esc(p.video)}')">🗑️ Limpar 04-Material</button>`
+                      : `<button class="hud-pill green" onclick="marcarPostado('${esc(p.caminho)}')">✓ Postei</button>`)
+                  : `<span>${p.simulado ? "Simulação sem MP4" : "Pacote incompleto ou sem validação"}</span>`}
               </div>
               <div id="clean-confirm-${esc(p.casa)}-${esc(p.video)}"></div>
             </div>`
           )
           .join("")
       : `<div class="card">Nenhum pacote no Correio ainda.</div>`;
-    return openDrawer("📮 Sanji - Carteiro · Correio", "Pacotes prontos para postar", html, { type: "civic", key });
+    return openDrawer("📮 Sanji - Carteiro · Correio", "Entregas e simulações", html, { type: "civic", key });
   }
 
   if (key === "cacador" || key === "viabilidade" || key === "laboratorio") {
@@ -2082,8 +2086,10 @@ function openApprovalDrawer() {
               <p>${esc(maskText(t.resumo || t.pergunta))}</p>
               <div class="form-row"><input id="apv-cmt-${esc(t.id)}" placeholder="Comentário..."></div>
               <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                <button class="hud-pill green" onclick="aprovarUnica('${esc(t.id)}','aprovar')">Aprovar</button>
-                <button class="hud-pill red" onclick="aprovarUnica('${esc(t.id)}','ajuste')">Ajuste</button>
+                ${t.papel === "pauteiro" && t.estado !== "parcial"
+                  ? `<button class="hud-pill green" onclick="openRoleDrawer('${esc(t.casa)}','pauteiro')">Escolher temas</button>`
+                  : `${t.estado === "parcial" && ["auditor", "pauteiro"].includes(t.papel) ? "" : `<button class="hud-pill green" onclick="aprovarUnica('${esc(t.id)}','aprovar')">Aprovar</button>`}
+                     <button class="hud-pill red" onclick="aprovarUnica('${esc(t.id)}','ajuste')">Ajuste</button>`}
                 <button class="mini-btn" onclick="verLog('${esc(t.id)}')">Ver</button>
               </div>
             </div>`;
@@ -2219,6 +2225,7 @@ function openNewChannelModal() {
 window.aprovarTemas = async (slug, reprocurar) => {
   try {
     const checks = Array.from(document.querySelectorAll(".tema-chk:checked")).map((el) => el.value);
+    if (!reprocurar && !checks.length) return showToast("Marque ao menos uma pauta.", "err");
     const res = await apiPost("/api/pauteiro/aprovar_temas", { casa: slug, selecionados: checks, reprocurar });
     await refreshEstado();
     openRoleDrawer(slug, "pauteiro");
@@ -2247,6 +2254,7 @@ window.coletarOutliers = async (slug) => {
     await refreshEstado();
     openRoleDrawer(slug, "pauteiro");
     showToast(`Coletados ${res.total_videos} vídeos de ${res.canais_lidos} referência(s)!`, "ok");
+    if (res.erros?.length) showToast(res.erros.join(" "), "err");
   } catch (e) {
     showToast(e.message, "err");
   }
@@ -2269,10 +2277,11 @@ window.testarVozNarrador = async (slug) => {
   }
 };
 
-window.enviarCorrecaoAuditor = async (slug) => {
+window.enviarCorrecaoAuditor = async (slug, tarefa) => {
   try {
-    await apiPost("/api/auditor/correcao", { casa: slug, papel_destino: $("#aud-destino").value, texto: $("#aud-corr-txt").value, salvar_regra: true });
+    await apiPost("/api/auditor/correcao", { casa: slug, tarefa, papel_destino: $("#aud-destino").value, texto: $("#aud-corr-txt").value, salvar_regra: true });
     await refreshEstado();
+    openRoleDrawer(slug, "auditor");
     showToast("Correção enviada ao responsável e regra salva no servidor!", "ok");
   } catch (e) {
     showToast(e.message, "err");
