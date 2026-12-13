@@ -2,9 +2,12 @@
 
 Painel-jogo local em formato de vila 2D (estilo sala aberta pixel-art) para operar múltiplos canais dark com **OpenCode Go** e **Codex**, integrado ao motor cinematográfico `Video-Cinematografico`.
 
+Veja a [auditoria da esteira](AUDITORIA-ESTEIRA.md) para conferir os testes realizados e as pendências do modo real.
+
 ---
 
 ## 1. Como instalar em outro PC (clone do GitHub) e abrir
+- Use Python 3.10 ou superior e disponibilize FFmpeg e FFprobe no PATH. O painel usa as dependências da raiz. Para transcrição com faster-whisper, consulte as dependências adicionais do kit.
 - Rode **`powershell -NoProfile -ExecutionPolicy Bypass -File .\preparar_casa.ps1`** para criar as pastas locais (`dados/`, `memoria/`, `canais/`, `correio/`, `relatorios/`) e o `.env` externo em `%APPDATA%\VilaDeCanais\.env`.
 - Crie o ambiente Python e instale as dependências:
   ```powershell
@@ -40,3 +43,14 @@ Cada **CASA** é um canal independente com interruptor **ON / OFF** no cabeçalh
 - **Barra Lateral Esquerda:** busca rápida e lista agrupada com pontos de status e alertas âmbar; clicar em qualquer funcionário foca o mapa e abre o **Inspetor lateral direito**.
 - **Censura (`Censura: LIGADA`):** borra nomes dos canais, títulos e mídias caso você grave a tela.
 - **Modo Simulação vs. Real:** começa em `SIMULAÇÃO` (custo zero) para validar sua operação e pode ser alternado para `REAL` em **Config. / Energia** quando quiser executar os CLIs `opencode` e `codex` de verdade.
+
+## 4. Como o vídeo chega ao Correio
+
+No modo real, depois da auditoria aprovada, o Carteiro local verifica e copia os seguintes arquivos da pasta `canais/<casa>/<AAAA-MM>/<número>/`.
+
+- `03-Postar/final.mp4` com vídeo, áudio e duração positiva
+- `03-Postar/capa_*.png` com ao menos uma capa legível
+- `03-Postar/PACOTE.md` e `03-Postar/creditos.csv`
+- `02-Audio/narracao.srt` com marcação de tempo
+
+O destino é `correio/<casa>/<AAAA-MM>-<número>/`. Um pacote existente é preservado. Simulações usam o prefixo `sim-` e ficam fora da contagem de prontos. Pacotes antigos sem registro de validação continuam visíveis para conferência manual. A limpeza pelo painel fica disponível para o vídeo do mês indicado após marcar **Postei**.
