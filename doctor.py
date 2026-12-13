@@ -45,14 +45,14 @@ def main() -> int:
         erros += 1
 
     # 2. Pacotes Python do painel
-    for pkg in ("edge_tts", "send2trash"):
+    for pkg in ("edge_tts", "send2trash", "yt_dlp", "numpy", "PIL"):
         if importlib.util.find_spec(pkg):
             _ok(f"Pacote {pkg}", "instalado")
         else:
             _warn(f"Pacote {pkg}", "ausente — rode: python -m pip install -r requirements.txt")
 
     # 3. CLIs locais
-    for cli in ("opencode", "codex", "claude", "ffmpeg", "yt-dlp"):
+    for cli in ("opencode", "codex", "claude", "ffmpeg", "ffprobe", "yt-dlp"):
         res = pipeline_hibrido.testar_conexao_cli(cli)
         if res["ok"]:
             _ok(f"CLI {cli}", f"{res['versao']} ({res['tempo_ms']}ms)")
@@ -94,7 +94,7 @@ def main() -> int:
             "há chaves no .env da raiz! Mova para o .env externo e apague o da raiz antes do modo REAL.",
         )
 
-    print("\nResumo:", "pronto para operar!" if erros == 0 else f"{erros} erro(s) impeditivo(s).")
+    print("\nResumo:", "Diagnóstico local concluído. Autenticação e produção real não testadas." if erros == 0 else f"{erros} erro(s) impeditivo(s).")
     return 0 if erros == 0 else 1
 
 

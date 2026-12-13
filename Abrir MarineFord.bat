@@ -8,6 +8,7 @@ echo ==================================================
 echo   MARINEFORD - QG de Canais Dark
 echo ==================================================
 
+if exist ".venv\Scripts\python.exe" set "PATH=%CD%\.venv\Scripts;%PATH%"
 python --version >nul 2>&1
 if errorlevel 1 (
   echo [ERRO] Python nao encontrado no PATH.

@@ -1,3 +1,6 @@
 # Dependências do painel Vila dos Canais (o kit de vídeo tem o próprio requirements.txt)
-edge-tts>=6.1.0
+edge-tts>=7.2.0
 send2trash>=1.8.0
+yt-dlp>=2024.1.0
+numpy>=1.24
+Pillow>=10.0

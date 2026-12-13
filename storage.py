@@ -230,7 +230,7 @@ def read_json(path: Path, default: Any = None) -> Any:
             return json.loads(json.dumps(default)) if default is not None else {}
         for tentativa in range(5):
             try:
-                text = path.read_text(encoding="utf-8")
+                text = path.read_text(encoding="utf-8-sig")
                 if not text.strip():
                     return json.loads(json.dumps(default)) if default is not None else {}
                 return json.loads(text)
